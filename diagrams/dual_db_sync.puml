@@ -1,0 +1,39 @@
+@startuml dual_db_sync
+
+skinparam defaultFontName Helvetica
+skinparam linetype polyline
+skinparam roundcorner 4
+skinparam shadowing false
+skinparam sequence {
+  ArrowColor #1E293B
+  LifeLineBorderColor #64748B
+  ParticipantBackgroundColor #F8FAFC
+  ParticipantBorderColor #0F172A
+  BoxBackgroundColor #F1F5F9
+  BoxBorderColor #94A3B8
+}
+
+actor "Commuter / Client" as user
+participant "FastAPI Backend\n(Port 8000)" as api
+database "PostgreSQL 16 + PostGIS\n(ACID System of Record)" as pg
+participant "Sync Worker\n(sync_pg_to_neo4j.py)" as sync
+database "Neo4j 5 Graph\n(Traversal Projection)" as neo
+
+== Phase 1: Spatial Pre-Computation & Graph Projection (ETL) ==
+sync -> pg : 1. Query BCNF tables & PostGIS spatial joins\n(ST_DWithin GiST R-Tree <= 450m, mv_sheltered_access)
+pg --> sync : Return 4,500 HDBs, 5,209 BusStops, 613 MRTExits,\n7,183 Linkways, 26,362 Transit Segments
+sync -> neo : 2. Create uniqueness constraints & spatial Point(WGS84)
+sync -> neo : 3. Batched Cypher UNWIND (2,000 rows/tx):\nProject Direct Walk Edges & Transit Ride Relationships
+
+== Phase 2: Live Crowd Telemetry & Durability Control ==
+api -> pg : 4. Batch UPDATE live_crowd_snapshot FROM (unnest)\n(Configurable synchronous_commit = ON / OFF)
+api -> neo : 5. Batched Cypher UNWIND mutation on [:TRANSIT_RIDE {live_load}]
+
+== Phase 3: Runtime Multi-Objective Query Processing ==
+user -> api : 6. POST /api/routes/search (origin, dest, mode, strict_mode)
+api -> neo : 7. Cypher Multi-Objective Traversal (1..8 hops, O(1) pointer hop)\nApply soft penalties (unsheltered_m, lsd_leg_count, transfers)
+neo --> api : Return optimal path nodes & leg metrics (~17.85 - 22.18 ms)
+api -> pg : 8. Hydrate metadata, log analytics & save route (ACID CRUD)
+api --> user : 9. Return consolidated GeoJSON itinerary & telemetry
+
+@enduml

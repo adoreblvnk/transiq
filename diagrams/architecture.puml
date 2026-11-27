@@ -49,8 +49,8 @@ database "Neo4j 5 Community\n(Query-Optimized Graph)" as neo {
 }
 
 ' Application Layer
-component "FastAPI Query Backend\n(Port 8000)" as api
-component "Streamlit UI\n(Port 8501)" as ui
+component "FastAPI Query Backend\n(Port 8000, psycopg3 pool & Neo4j)" as api
+component "Web Dashboard UI\n(Leaflet + OneMap + SVG Charts)" as ui
 
 ' Connections
 lta --> ingest : Bus Arrival / Load\nMRT Crowding\nRoutes & Stops\nOD Passenger Vol

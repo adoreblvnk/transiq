@@ -1,0 +1,73 @@
+@startuml neo4j_graph_model
+
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName Helvetica
+skinparam roundcorner 6
+skinparam shadowing false
+skinparam nodesep 90
+skinparam ranksep 65
+skinparam entity {
+  BackgroundColor #F8FAFC
+  BorderColor #1E293B
+  FontName Helvetica
+  FontSize 12
+}
+skinparam arrow {
+  Color #2563EB
+  FontColor #0F172A
+  FontSize 11
+  FontName Helvetica
+}
+
+entity "(:HDBBlock)" as hdb #DBEAFE {
+  *postal_code : VARCHAR(6) <<UNIQUE>>
+  --
+  block_no : VARCHAR(10)
+  street_name : VARCHAR(100)
+  town : VARCHAR(50)
+  lat : FLOAT
+  lon : FLOAT
+  location : Point(WGS84)
+}
+
+entity "(:BusStop)" as bus #FEF3C7 {
+  *code : VARCHAR(20) <<UNIQUE>>
+  --
+  name : VARCHAR(100) <<INDEX>>
+  lat : FLOAT
+  lon : FLOAT
+  location : Point(WGS84)
+}
+
+entity "(:MRTExit)" as mrt #DCFCE7 {
+  *id : VARCHAR(20) <<UNIQUE>>
+  --
+  name : VARCHAR(100)
+  station_code : VARCHAR(10) <<INDEX>>
+  lat : FLOAT
+  lon : FLOAT
+  location : Point(WGS84)
+}
+
+entity "(:CommercialBuilding)" as comm #F3E8FF {
+  *postal_code : VARCHAR(6) <<UNIQUE>>
+  --
+  name : VARCHAR(100)
+  lat : FLOAT
+  lon : FLOAT
+  location : Point(WGS84)
+}
+
+hdb -down-> bus : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered, barrier_free}"
+hdb -down-> mrt : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+
+bus -right-> mrt : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+
+bus -up-> bus : "[:TRANSIT_RIDE]\n{service, avg_duration_min,\ndistance_km, live_load}"
+mrt -up-> mrt : "[:TRANSIT_RIDE {service, avg_duration_min, live_load}]\n[:STATION_TRANSFER {walking_time_min, is_sheltered}]"
+
+bus -down-> comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+mrt -down-> comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered, barrier_free}"
+
+@enduml
