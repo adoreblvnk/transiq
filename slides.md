@@ -147,44 +147,6 @@ While normalized tables are great for write integrity, joining them repeatedly a
 
 ---
 layout: default
-title: Dual-Database <em>Synchronisation</em> Sequence
-foot: Tan Yan Qi
----
-
-<img src="./diagrams/dual_db_sync.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
-
-<!--
-To keep Neo4j in sync with PostgreSQL, our pipeline runs in three stages. First, PostGIS computes which buildings and stops connect to covered walkways and streams those results into Neo4j in batches. Second, as live crowd data arrives, we batch-update the load levels on both databases. That way, when a user searches for a route in the third stage, Neo4j already has all the spatial and crowding weights sitting on its edges.
--->
-
----
-layout: columns
-title: Relational CRUD, Views & <em>Access Control</em>
-foot: Zayne Nicholas Lee
-columns:
-  - title: ACID Route Transaction
-    items:
-      - "<mark>REPEATABLE READ</mark> isolation level"
-      - "Atomic INSERT across 3 normalized tables (21 stops)"
-      - "<mark>ON DELETE CASCADE</mark> purges junction tuples"
-  - title: Access Control (RBAC)
-    items:
-      - "transiq_guest role has <mark>SELECT privilege only</mark>"
-      - "REVOKE INSERT, UPDATE, DELETE from guest"
-      - "DBMS rejects guest writes with <mark>SQLSTATE 42501</mark>"
-  - title: Views & Materialized Views
-    items:
-      - "<mark>mv_sheltered_access</mark> pre-computes 398,893 spatial rows"
-      - "6.27x faster reads (56.0 ms vs 351.1 ms)"
-      - "<mark>v_peak_congestion</mark> ranks hourly stop volume"
----
-
-<!--
-I'm Zayne, and I'll demo how our relational features work in the live app. Right now I'm logged in with our admin database role. When I save this route, the backend runs a REPEATABLE READ transaction that inserts the route, links it to my profile, and inserts all 21 ordered transit stops across three normalized tables at once. If I update my walking threshold or delete a saved route, ON DELETE CASCADE automatically cleans up the child rows in the junction tables so no orphaned data is left behind. Now, if I switch the session role at the top to transiq_guest, the backend runs SET LOCAL ROLE inside PostgreSQL. Because we revoked write privileges from the guest role, trying to save or delete a route now gets blocked directly by the database kernel with an insufficient-privilege error. Over on the congestion view, we aggregate over 210,000 passenger logs using a window view, and we pre-join our four spatial walkway tables into a materialized view. Pre-computing that spatial join makes our read queries over 6 times faster, and refreshing it concurrently updates all 398,000 rows in the background without locking out readers.
--->
-
----
-layout: default
 title: Complex <em>SQL</em> Formulations
 foot: Zayne Nicholas Lee
 ---
@@ -217,9 +179,8 @@ foot: Zayne Nicholas Lee
 </div>
 
 <!--
-Behind these features are six SQL query patterns. Rather than going through all six, I'll highlight the three most important ones. First, to find bus stops that have no shelter within 200 meters, we use a correlated NOT EXISTS anti-join instead of NOT IN, which avoids null-value pitfalls and finishes in 6.6 milliseconds. Second, to rank morning peak bottlenecks, we use window functions to compute a 3-hour rolling average and dense rank in a single pass. And third, to match buildings to nearby linkways, we use an R-Tree spatial join so PostgreSQL only checks polygons inside a 50-meter bounding box.
+Behind these features are six SQL query patterns. For example, to isolate morning peak bottlenecks, we group our congestion logs by stop and filter them with a HAVING clause on the average crowd index, and to build a pure-SQL routing baseline, we use a WITH RECURSIVE query that tracks visited stops in an array so the search never gets stuck in a cycle.
 -->
-
 ---
 layout: columns
 title: Relational to Graph Mapping & <em>Denormalization</em>
@@ -295,7 +256,7 @@ foot: Joseph Poon
 - **R-Tree Bounding Box:** Prunes <mark>7,171 / 7,183 polygons</mark> (`99.83%`) before exact distance
 
 <!--
-Looking at the numbers across our five optimization pairs, the biggest gains come from cutting page buffer reads. In the linkway search, R-Tree bounding-box pruning drops buffer hits from 274 down to 7 pages, making the query over 3,000 times faster. And on multi-hop routing across our 26,000 transit segments, moving from recursive SQL worktable joins, which touch 140,000 buffer pages in 220 milliseconds, to Neo4j pointers drops the query to 18 database hits and 3.3 milliseconds, a 67-times speedup.
+We see the same page-access pattern across our remaining SQL pairs. Replacing NOT IN with a correlated NOT EXISTS anti-join lets PostgreSQL run a single-pass Hash Anti Join without materializing null checks, and replacing a correlated self-join with a window function computes our 3-hour rolling congestion average in one sorted B+ Tree scan, cutting buffer hits by 6 times.
 -->
 
 ---
@@ -329,5 +290,5 @@ foot: Joseph Poon
 </div>
 
 <!--
-That raises an important question: if Neo4j is 67 times faster on deep routes, why not use Neo4j for everything? When we benchmarked both engines head-to-head across other workloads, we found that on shallow 1-to-4 hop routes and 2D spatial searches, PostgreSQL and PostGIS beat Neo4j by nearly 6 times at the median because of their compact heap pages and R-Tree indexes. That proves why a dual-database design is necessary: each engine handles the workload its storage structure was built for. Finally, on the transaction side, pooling database connections cuts query latency by 52 times, concurrent materialized view refreshes eliminate the 326-millisecond exclusive lock wait for readers, and turning off synchronous WAL disk flushes on replaceable 60-second crowd polls nearly triples write throughput while keeping full ACID durability for user data. Thank you!
+Finally, if Neo4j is 67 times faster on deep routes, why not use Neo4j for everything? When we benchmarked both engines head-to-head across other workloads, we found that on shallow 1-to-4 hop routes and 2D spatial searches, PostgreSQL and PostGIS beat Neo4j by nearly 6 times at the median because of their compact heap pages and R-Tree indexes. Pairing both engines with connection pooling, which cuts query latency by 52 times, and concurrent materialized view refreshes gives us fast reads and writes without reader lock waits. Thank you!
 -->
