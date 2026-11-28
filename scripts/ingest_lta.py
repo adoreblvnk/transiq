@@ -23,6 +23,7 @@ import random
 import re
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
@@ -288,7 +289,10 @@ def ingest_covered_linkways(conn):
         print("  CoveredLinkWay.zip not found! Skipping linkways.")
         return
 
-    gdf = gpd.read_file(f"zip://{zip_path.as_posix()}!CoveredLinkWay_Sep2026/CoveredLinkWay.shp")
+    # LTA renames the inner folder every quarter (e.g. CoveredLinkWay_Sep2026/), so locate the .shp.
+    with zipfile.ZipFile(zip_path) as zf:
+        shp_name = next(n for n in zf.namelist() if n.lower().endswith(".shp"))
+    gdf = gpd.read_file(f"zip://{zip_path.as_posix()}!{shp_name}")
     print(f"  Loaded {len(gdf)} raw linkway features. Reprojecting to WGS84 (EPSG:4326)...")
     gdf_4326 = gdf.to_crs(epsg=4326)
 
@@ -341,6 +345,9 @@ def ingest_hdb_buildings(conn):
             blk = norm_street(str(b.get("BLK_NO", "")))
             road = norm_street(str(b.get("ROAD_NAME", "")))
             bldg_map[(blk, road)] = b
+            # fetch_raw_data.py also records the HDB source keys for an exact join
+            if b.get("HDB_BLK_NO") and b.get("HDB_STREET"):
+                bldg_map[(norm_street(b["HDB_BLK_NO"]), norm_street(b["HDB_STREET"]))] = b
 
     town_names = {
         "BD": "Bedok", "AMK": "Ang Mo Kio", "BM": "Bukit Merah", "BB": "Bukit Batok",
@@ -348,7 +355,9 @@ def ingest_hdb_buildings(conn):
         "HG": "Hougang", "JE": "Jurong East", "JW": "Jurong West", "KWN": "Kallang/Whampoa",
         "MP": "Marine Parade", "PRC": "Pasir Ris", "PG": "Punggol", "QT": "Queenstown",
         "SB": "Sembawang", "SK": "Sengkang", "SN": "Serangoon", "TAM": "Tampines",
-        "TP": "Toa Payoh", "WL": "Woodlands", "YS": "Yishun"
+        "TP": "Toa Payoh", "WL": "Woodlands", "YS": "Yishun",
+        "TAP": "Tampines", "SGN": "Serangoon", "BH": "Bishan", "BT": "Bukit Timah",
+        "CCK": "Choa Chu Kang", "TG": "Tengah",
     }
 
     with open(hdb_info_file) as f:
@@ -356,6 +365,7 @@ def ingest_hdb_buildings(conn):
 
     seen_postals: Set[str] = set()
     hdb_insert_rows = []
+    unmatched = 0
 
     for r in hdb_rows:
         blk_raw = r["blk_no"].strip()
@@ -366,23 +376,19 @@ def ingest_hdb_buildings(conn):
         town = town_names.get(town_code, town_code)
 
         b = bldg_map.get((blk_n, street_n))
-        if b:
-            postal = str(b.get("POSTAL", "")).strip().zfill(6)
-            lat = float(b["LATITUDE"])
-            lon = float(b["LONGITUDE"])
-        else:
-            # Hash-based deterministic fallback within town boundaries
-            hash_val = abs(hash(f"{blk_raw}_{street_raw}"))
-            postal = f"{town_code[:2].upper()}{hash_val % 9000 + 1000}"[:6].zfill(6)
-            # Default lat/lon around central Singapore
-            lat = 1.3500 + ((hash_val % 1000) - 500) * 0.0001
-            lon = 103.8200 + (((hash_val // 1000) % 1000) - 500) * 0.0001
+        if not b:
+            # No authentic OneMap geocode: skip rather than invent a postal code or coordinates
+            unmatched += 1
+            continue
+        postal = str(b.get("POSTAL", "")).strip().zfill(6)
+        lat = float(b["LATITUDE"])
+        lon = float(b["LONGITUDE"])
 
         if postal not in seen_postals and 1.0 <= lat <= 1.5 and 103.0 <= lon <= 104.5:
             seen_postals.add(postal)
             hdb_insert_rows.append((postal, blk_raw[:10], street_raw[:100], town[:50], lat, lon))
 
-    print(f"  Prepared {len(hdb_insert_rows)} unique HDB buildings.")
+    print(f"  Prepared {len(hdb_insert_rows)} unique HDB buildings ({unmatched} blocks without a geocode skipped).")
     with conn.cursor() as cur:
         cur.executemany(
             """

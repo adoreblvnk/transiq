@@ -55,11 +55,13 @@ cd transiq
 cp .env.example .env
 ```
 
-2. Verify or extract raw datasets in `data/raw/`:
+2. Set `LTA_ACCOUNT_KEY` ([register](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html)) and `ONEMAP_EMAIL` / `ONEMAP_PASSWORD` ([register](https://www.onemap.gov.sg/apidocs/register)) in `.env`, then download the complete datasets into `data/raw/`:
 
 ```bash
-unzip -o data/raw.zip -d data/
+uv run scripts/fetch_raw_data.py
 ```
+
+The LTA and Data.gov.sg files download in under a minute. Geocoding all 13,392 HDB blocks through OneMap takes about 56 minutes because OneMap allows 250 requests per minute. Progress is cached, so rerunning after an interruption resumes. Pass `--force` to refresh existing files.
 
 3. Start the services (PostgreSQL + PostGIS, Neo4j, FastAPI). Docker Compose initializes `database/01_schema.sql` and `database/02_views.sql` automatically:
 
