@@ -233,7 +233,7 @@
               <div class="view-banner">
                 <div>
                   <h2 class="view-title">Transit Crowding Telemetry</h2>
-                  <p class="view-desc">Station volume rankings aggregated across 990,590 hourly passenger volume logs</p>
+                  <p class="view-desc">Station volume rankings aggregated across 210,155 hourly passenger volume logs</p>
                 </div>
                 <button class="btn-brutal btn-primary" onclick="triggerMaterializedViewRefresh()" id="btn-refresh-mv">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
@@ -522,13 +522,13 @@
                 <span class="kpi-label">Graph Traversal Gain</span>
                 <span class="kpi-drilldown-hint" style="font-size: 14px; font-weight: 700;">&rarr;</span>
               </div>
-              <span class="kpi-value num" style="color: var(--signal);">9.90x faster</span>
+              <span class="kpi-value num" style="color: var(--signal);">67.12x faster</span>
               <span class="kpi-sub">Neo4j pointer hops vs SQL CTE stack</span>
               <svg class="kpi-micro-chart" viewBox="0 0 190 24" preserveAspectRatio="none">
-                <rect x="0" y="3" width="170" height="8" fill="#E5E7EB" rx="1"><title>SQL Recursive CTE: 219.6 ms</title></rect>
+                <rect x="0" y="3" width="170" height="8" fill="#E5E7EB" rx="1"><title>SQL Recursive CTE: 220.1 ms</title></rect>
                 <text x="173" y="10" font-family="var(--font-mono)" font-size="8" fill="#6B7280">220ms</text>
-                <rect x="0" y="13" width="17" height="8" fill="#1D4ED8" rx="1"><title>Neo4j Cypher: 22.2 ms</title></rect>
-                <text x="21" y="20" font-family="var(--font-mono)" font-size="8" fill="#1D4ED8" font-weight="700">22ms</text>
+                <rect x="0" y="13" width="6" height="8" fill="#1D4ED8" rx="1"><title>Neo4j Cypher: 3.3 ms</title></rect>
+                <text x="10" y="20" font-family="var(--font-mono)" font-size="8" fill="#1D4ED8" font-weight="700">3.3ms</text>
               </svg>
             </div>
 
@@ -538,13 +538,13 @@
                 <span class="kpi-label">PostGIS GiST R-Tree</span>
                 <span class="kpi-drilldown-hint" style="font-size: 14px; font-weight: 700;">&rarr;</span>
               </div>
-              <span class="kpi-value num" style="color: var(--shelter);">481.56x faster</span>
+              <span class="kpi-value num" style="color: var(--shelter);">3,050x faster</span>
               <span class="kpi-sub">99.8% bounding-box pruning</span>
               <svg class="kpi-micro-chart" viewBox="0 0 190 24" preserveAspectRatio="none">
-                <rect x="0" y="3" width="160" height="8" fill="#E5E7EB" rx="1"><title>Cartesian ST_Distance: 94.9 ms</title></rect>
-                <text x="163" y="10" font-family="var(--font-mono)" font-size="8" fill="#6B7280">95ms</text>
-                <rect x="0" y="13" width="3" height="8" fill="#0F6738" rx="1"><title>GiST ST_DWithin: 0.20 ms</title></rect>
-                <text x="8" y="20" font-family="var(--font-mono)" font-size="8" fill="#0F6738" font-weight="700">0.2ms</text>
+                <rect x="0" y="3" width="160" height="8" fill="#E5E7EB" rx="1"><title>Cartesian ST_Distance: 91.5 ms</title></rect>
+                <text x="163" y="10" font-family="var(--font-mono)" font-size="8" fill="#6B7280">91.5ms</text>
+                <rect x="0" y="13" width="3" height="8" fill="#0F6738" rx="1"><title>GiST ST_DWithin: 0.03 ms</title></rect>
+                <text x="8" y="20" font-family="var(--font-mono)" font-size="8" fill="#0F6738" font-weight="700">0.03ms</text>
               </svg>
             </div>
 
@@ -583,29 +583,29 @@
               <line x1="185" y1="10" x2="185" y2="208" class="chart-axis-line" />
 
               <!-- Pair 1 -->
-              <rect x="188" y="18" width="95" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 14.33 ms</title></rect>
-              <rect x="188" y="18" width="53" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 8.03 ms</title></rect>
-              <text x="295" y="30" class="chart-axis-text">1.78x (8.03 ms vs 14.33 ms)</text>
+              <rect x="188" y="18" width="84" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 8.34 ms</title></rect>
+              <rect x="188" y="18" width="66" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 6.59 ms</title></rect>
+              <text x="284" y="30" class="chart-axis-text">1.27x (6.59 ms vs 8.34 ms)</text>
 
               <!-- Pair 2 -->
-              <rect x="188" y="58" width="58" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 4.24 ms</title></rect>
-              <rect x="188" y="58" width="55" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 4.03 ms</title></rect>
-              <text x="258" y="70" class="chart-axis-text">1.05x (4.03 ms vs 4.24 ms)</text>
+              <rect x="188" y="58" width="58" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 4.59 ms</title></rect>
+              <rect x="188" y="58" width="52" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 4.15 ms</title></rect>
+              <text x="258" y="70" class="chart-axis-text">1.11x (4.15 ms vs 4.59 ms)</text>
 
               <!-- Pair 3 -->
-              <rect x="188" y="98" width="45" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 1.90 ms</title></rect>
-              <rect x="188" y="98" width="12" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 0.46 ms</title></rect>
-              <text x="245" y="110" class="chart-axis-text">4.15x (0.46 ms vs 1.90 ms)</text>
+              <rect x="188" y="98" width="56" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 4.51 ms</title></rect>
+              <rect x="188" y="98" width="18" height="14" fill="var(--signal)" class="chart-bar"><title>Optimized: 1.44 ms</title></rect>
+              <text x="256" y="110" class="chart-axis-text">3.13x (1.44 ms vs 4.51 ms)</text>
 
               <!-- Pair 4 -->
-              <rect x="188" y="138" width="280" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 94.87 ms</title></rect>
-              <rect x="188" y="138" width="6" height="14" fill="var(--shelter)" class="chart-bar"><title>Optimized GiST: 0.20 ms</title></rect>
-              <text x="480" y="150" class="chart-axis-text" fill="var(--shelter)">481.56x (0.20 ms vs 94.87 ms)</text>
+              <rect x="188" y="138" width="280" height="14" fill="var(--surface-active)" class="chart-bar"><title>Naive: 91.50 ms</title></rect>
+              <rect x="188" y="138" width="4" height="14" fill="var(--shelter)" class="chart-bar"><title>Optimized GiST: 0.03 ms</title></rect>
+              <text x="480" y="150" class="chart-axis-text" fill="var(--shelter)">3,050x (0.03 ms vs 91.50 ms)</text>
 
               <!-- Pair 5 -->
-              <rect x="188" y="178" width="310" height="14" fill="var(--surface-active)" class="chart-bar"><title>CTE: 219.6 ms</title></rect>
-              <rect x="188" y="178" width="45" height="14" fill="var(--transit)" class="chart-bar"><title>Neo4j: 22.18 ms</title></rect>
-              <text x="510" y="190" class="chart-axis-text" fill="var(--transit)">9.90x (22.2 ms vs 219.6 ms)</text>
+              <rect x="188" y="178" width="310" height="14" fill="var(--surface-active)" class="chart-bar"><title>CTE: 220.14 ms</title></rect>
+              <rect x="188" y="178" width="10" height="14" fill="var(--transit)" class="chart-bar"><title>Neo4j: 3.28 ms</title></rect>
+              <text x="510" y="190" class="chart-axis-text" fill="var(--transit)">67.12x (3.28 ms vs 220.14 ms)</text>
             </svg>
           </div>
 
@@ -630,41 +630,41 @@
                 <tr>
                   <td class="num">1</td>
                   <td>Unsheltered Bus Stops (NOT EXISTS vs Subquery)</td>
-                  <td class="num" id="bench-p1-opt">8.03 ms</td>
-                  <td class="num" id="bench-p1-naive">14.33 ms</td>
-                  <td class="num" id="bench-p1-speedup" style="font-weight: 700; color: var(--signal);">1.78x</td>
+                  <td class="num" id="bench-p1-opt">6.59 ms</td>
+                  <td class="num" id="bench-p1-naive">8.34 ms</td>
+                  <td class="num" id="bench-p1-speedup" style="font-weight: 700; color: var(--signal);">1.27x</td>
                   <td style="text-align: center;"><button class="btn-query-inspect" onclick="openPairModal(1)">View SQL</button></td>
                 </tr>
                 <tr>
                   <td class="num">2</td>
                   <td>Sheltered Interchanges (Inner Join vs Correlated Subquery)</td>
-                  <td class="num" id="bench-p2-opt">4.03 ms</td>
-                  <td class="num" id="bench-p2-naive">4.24 ms</td>
-                  <td class="num" id="bench-p2-speedup" style="font-weight: 700; color: var(--signal);">1.05x</td>
+                  <td class="num" id="bench-p2-opt">4.15 ms</td>
+                  <td class="num" id="bench-p2-naive">4.59 ms</td>
+                  <td class="num" id="bench-p2-speedup" style="font-weight: 700; color: var(--signal);">1.11x</td>
                   <td style="text-align: center;"><button class="btn-query-inspect" onclick="openPairModal(2)">View SQL</button></td>
                 </tr>
                 <tr>
                   <td class="num">3</td>
                   <td>Peak Congestion Window Function (PARTITION BY vs Self-Join)</td>
-                  <td class="num" id="bench-p3-opt">0.46 ms</td>
-                  <td class="num" id="bench-p3-naive">1.90 ms</td>
-                  <td class="num" id="bench-p3-speedup" style="font-weight: 700; color: var(--signal);">4.15x</td>
+                  <td class="num" id="bench-p3-opt">1.44 ms</td>
+                  <td class="num" id="bench-p3-naive">4.51 ms</td>
+                  <td class="num" id="bench-p3-speedup" style="font-weight: 700; color: var(--signal);">3.13x</td>
                   <td style="text-align: center;"><button class="btn-query-inspect" onclick="openPairModal(3)">View SQL</button></td>
                 </tr>
                 <tr>
                   <td class="num">4</td>
-                  <td>150m Covered Walkway Proximity (PostGIS GiST ST_DWithin vs Euclidean)</td>
-                  <td class="num" id="bench-p4-opt">0.20 ms</td>
-                  <td class="num" id="bench-p4-naive">94.87 ms</td>
-                  <td class="num" id="bench-p4-speedup" style="font-weight: 700; color: var(--shelter);">481.56x</td>
+                  <td>Covered Walkway Proximity (PostGIS GiST ST_DWithin vs Euclidean)</td>
+                  <td class="num" id="bench-p4-opt">0.03 ms</td>
+                  <td class="num" id="bench-p4-naive">91.50 ms</td>
+                  <td class="num" id="bench-p4-speedup" style="font-weight: 700; color: var(--shelter);">3,050x</td>
                   <td style="text-align: center;"><button class="btn-query-inspect" onclick="openPairModal(4)">View SQL</button></td>
                 </tr>
                 <tr>
                   <td class="num">5</td>
                   <td>Multi-Hop Path (Neo4j Cypher vs PostgreSQL Recursive CTE)</td>
-                  <td class="num" id="bench-p5-opt">22.18 ms</td>
-                  <td class="num" id="bench-p5-naive">219.60 ms</td>
-                  <td class="num" id="bench-p5-speedup" style="font-weight: 700; color: var(--transit);">9.90x</td>
+                  <td class="num" id="bench-p5-opt">3.28 ms</td>
+                  <td class="num" id="bench-p5-naive">220.14 ms</td>
+                  <td class="num" id="bench-p5-speedup" style="font-weight: 700; color: var(--transit);">67.12x</td>
                   <td style="text-align: center;"><button class="btn-query-inspect" onclick="openPairModal(5)">View SQL</button></td>
                 </tr>
               </tbody>
