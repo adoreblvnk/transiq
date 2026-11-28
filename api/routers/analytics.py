@@ -84,14 +84,17 @@ def get_peak_congestion(
 
                 query = f"""
                     SELECT 
-                        vpc.stop_code, ts.stop_name, ts.stop_type,
-                        vpc.hour_of_day, vpc.commuter_volume, vpc.crowd_index,
-                        ROUND(vpc.rolling_3hr_avg::numeric, 1) AS rolling_3hr_avg,
-                        vpc.congestion_rank
+                        MIN(vpc.stop_code) AS stop_code, ts.stop_name, ts.stop_type,
+                        MAX(vpc.hour_of_day) AS hour_of_day,
+                        MAX(vpc.commuter_volume) AS commuter_volume,
+                        MAX(vpc.crowd_index) AS crowd_index,
+                        ROUND(AVG(vpc.rolling_3hr_avg)::numeric, 1) AS rolling_3hr_avg,
+                        MIN(vpc.congestion_rank) AS congestion_rank
                     FROM v_peak_congestion vpc
                     JOIN transit_stop ts ON vpc.stop_code = ts.stop_code
                     {mode_clause}
-                    ORDER BY vpc.congestion_rank ASC, vpc.commuter_volume DESC
+                    GROUP BY ts.stop_name, ts.stop_type
+                    ORDER BY MIN(vpc.congestion_rank) ASC, MAX(vpc.commuter_volume) DESC
                     LIMIT %s;
                 """
                 cur.execute(query, (limit,))

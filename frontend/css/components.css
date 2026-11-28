@@ -210,20 +210,23 @@
 /* Mode Segmented Bar */
 .mode-bar {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   background: var(--surface-subtle);
   padding: 3px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   gap: 3px;
+  width: 100%;
 }
 
 .mode-btn {
   background: transparent;
   border: 1px solid transparent;
-  padding: 6px 2px;
+  padding: 5px 2px;
+  min-width: 0;
   font-family: var(--font-mono);
-  font-size: var(--fs-micro);
+  font-size: 11px;
+  line-height: 1.15;
   font-weight: 600;
   color: var(--ink-muted);
   cursor: pointer;
@@ -327,6 +330,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
   font-weight: 600;
@@ -338,7 +343,6 @@
   border-left: none;
   border-right: none;
   border-bottom: none;
-  width: 100%;
   text-align: left;
 }
 

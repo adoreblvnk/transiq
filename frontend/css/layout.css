@@ -131,7 +131,7 @@ html, body {
 
 /* Router Sidebar: Pinned Controls + Independent Itinerary Scroll */
 .sidebar-pane {
-  width: 400px;
+  width: 420px;
   height: 100%;
   background: var(--surface);
   border-right: 2px solid var(--border);
@@ -150,6 +150,9 @@ html, body {
   flex-shrink: 0;
   border-bottom: 2px solid var(--border);
   background: var(--surface);
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .sidebar-itinerary-pane {
