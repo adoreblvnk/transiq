@@ -26,21 +26,17 @@ skinparam arrow {
 }
 skinparam linetype polyline
 
-cloud "10 Government Datasets\n(LTA, Data.gov.sg, OneMap)" as src
-component "Ingestion & Sync\nPipeline" as ingest
+cloud "Government Datasets" as src
+component "ETL & Sync" as ingest
+database "PostgreSQL + PostGIS" as pg
+database "Neo4j" as neo
+component "FastAPI" as api
+component "Web Client" as ui
 
-database "PostgreSQL 16 + PostGIS 3.4\n(Relational System of Record)\n--\n12 BCNF Tables & 3 Views\n2D GiST Indexes, ACID & RBAC" as pg
-
-database "Neo4j 5 Property Graph\n(Read-Optimized Projection)\n--\n4 Node Labels (16,496 Nodes)\n4 Edge Types (185,164 Edges)" as neo
-
-component "FastAPI Backend\n(Connection & Bolt Pools)" as api
-component "Web Interface\n(Router, Crowding, Benchmarks)" as ui
-
-src --> ingest : "CSV, JSON,\nShapefile"
+src --> ingest : "CSV, GeoJSON,\nShapefile"
 ingest --> pg : "COPY &\nST_DWithin"
-ingest --> neo : "Cypher\nUNWIND"
-pg --> api : "SQL CRUD\n& Views"
-neo --> api : "Cypher\nPaths"
-api --> ui : "REST\nJSON"
-
+ingest --> neo : "UNWIND"
+pg --> api : "SQL"
+neo --> api : "Cypher"
+api --> ui : "JSON"
 @enduml

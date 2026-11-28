@@ -427,51 +427,56 @@ def compute_linkway_stop_access(conn):
 
 
 def ingest_congestion_logs(conn):
-    print("\n[7/9] Ingesting Historical Congestion Logs (Representative Peak-Hour Volume)...")
+    print("\n[7/9] Ingesting Historical Congestion Logs from LTA Passenger Volume CSVs (pv_bus.csv & pv_train.csv)...")
+    pv_bus_file = DATA_DIR / "pv_bus.csv"
+    pv_train_file = DATA_DIR / "pv_train.csv"
+    if not pv_bus_file.exists() and not pv_train_file.exists():
+        print("  Missing pv_bus.csv and pv_train.csv! Run fetch_raw_data.py first.")
+        return
+
     with conn.cursor() as cur:
-        # Check if already populated to Option C target (~450K rows)
-        cur.execute("SELECT COUNT(*) FROM historical_congestion_log;")
-        existing = cur.fetchone()[0]
-        if existing >= 400000:
-            print(f"  historical_congestion_log already has {existing} records. Skipping.")
-            return
-        if existing > 0:
-            print(f"  Truncating {existing} existing congestion records for Option C scale reload...")
-            cur.execute("TRUNCATE historical_congestion_log;")
-            conn.commit()
+        cur.execute("TRUNCATE historical_congestion_log RESTART IDENTITY;")
+        conn.commit()
+        cur.execute("SELECT stop_code FROM transit_stop;")
+        valid_stops = {r[0] for r in cur.fetchall()}
 
-        # Fetch all stop codes
-        cur.execute("SELECT stop_code, stop_type FROM transit_stop;")
-        stops = cur.fetchall()
-
-    print(f"  Generating ~450,000 representative congestion logs for {len(stops)} transit stops...")
     logs_data = []
+    day_map = {
+        "WEEKDAY": "WEEKDAY",
+        "WEEKENDS/HOLIDAY": "WEEKEND",
+        "WEEKEND": "WEEKEND",
+        "HOLIDAY": "HOLIDAY",
+    }
 
-    # 18 hours across 5 simulated weekday/weekend profiles = 90 rows per stop (~490K rows)
-    peak_hours = [7, 8, 9, 17, 18, 19]
-    off_hours = [6, 10, 11, 12, 13, 14, 15, 16, 20, 21, 22]
-    day_types = ["WEEKDAY", "WEEKDAY", "WEEKDAY", "WEEKDAY", "WEEKEND"]
+    if pv_bus_file.exists():
+        with open(pv_bus_file, encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                code = str(r.get("PT_CODE", "")).strip()
+                if code not in valid_stops:
+                    continue
+                day_type = day_map.get(str(r.get("DAY_TYPE", "")).strip().upper(), "WEEKDAY")
+                hour = int(r.get("TIME_PER_HOUR", 0) or 0) % 24
+                tap_in = int(float(r.get("TOTAL_TAP_IN_VOLUME", 0) or 0))
+                tap_out = int(float(r.get("TOTAL_TAP_OUT_VOLUME", 0) or 0))
+                vol = max(0, tap_in + tap_out)
+                crowd = min(10, max(1, int(round(math.log10(max(10, vol)) * 2.2))))
+                logs_data.append((code, day_type, hour, "BUS", crowd, vol))
 
-    interchange_keywords = ["JURONG", "TAMPINES", "WOODLANDS", "BISHAN", "ORCHARD", "DHOBY", "RAFFLES", "SERANGOON", "BUGIS"]
+    if pv_train_file.exists():
+        with open(pv_train_file, encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                raw_code = str(r.get("PT_CODE", "")).strip()
+                day_type = day_map.get(str(r.get("DAY_TYPE", "")).strip().upper(), "WEEKDAY")
+                hour = int(r.get("TIME_PER_HOUR", 0) or 0) % 24
+                tap_in = int(float(r.get("TOTAL_TAP_IN_VOLUME", 0) or 0))
+                tap_out = int(float(r.get("TOTAL_TAP_OUT_VOLUME", 0) or 0))
+                vol = max(0, tap_in + tap_out)
+                crowd = min(10, max(1, int(round(math.log10(max(10, vol)) * 2.0))))
+                for code in raw_code.split("/"):
+                    c_clean = code.strip()
+                    if c_clean in valid_stops:
+                        logs_data.append((c_clean, day_type, hour, "TRAIN", crowd, vol))
 
-    for code, stype in stops:
-        is_train = stype == "MRT_EXIT"
-        pt_type = "TRAIN" if is_train else "BUS"
-        is_interchange = any(kw in code.upper() for kw in interchange_keywords)
-        base_vol = 1400 if (is_train or is_interchange) else 220
-
-        for day_type in day_types:
-            day_mult = 1.0 if day_type == "WEEKDAY" else 0.65
-            for h in peak_hours:
-                mult = (2.2 if h in (8, 18) else 1.7) * day_mult
-                volume = int(base_vol * mult * random.uniform(0.85, 1.25))
-                crowd = min(10, max(5, int(volume / (base_vol * 1.5) * 8)))
-                logs_data.append((code, day_type, h, pt_type, crowd, volume))
-
-            for h in off_hours:
-                volume = int(base_vol * 0.45 * day_mult * random.uniform(0.7, 1.1))
-                crowd = max(1, min(4, int(crowd * 0.4)))
-                logs_data.append((code, day_type, h, pt_type, crowd, volume))
     t0 = time.time()
     with conn.cursor() as cur:
         with cur.copy(
@@ -480,19 +485,32 @@ def ingest_congestion_logs(conn):
             for row in logs_data:
                 copy.write_row(row)
     conn.commit()
-    print(f"  Inserted {len(logs_data)} congestion records in {time.time()-t0:.2f}s.")
+    print(f"  Inserted {len(logs_data)} real LTA congestion records in {time.time()-t0:.2f}s.")
 
 
 def ingest_live_crowd_snapshots(conn):
-    print("\n[8/9] Ingesting Live Crowd Snapshots...")
+    print("\n[8/9] Ingesting Live Crowd Snapshots from LTA live_crowd.json (v3/BusArrival & PCDRealTime)...")
+    live_file = DATA_DIR / "live_crowd.json"
     with conn.cursor() as cur:
+        cur.execute("TRUNCATE live_crowd_snapshot RESTART IDENTITY;")
         cur.execute("SELECT stop_code FROM transit_stop;")
-        all_stops = [r[0] for r in cur.fetchall()]
+        valid_stops = {r[0] for r in cur.fetchall()}
 
         snapshots = []
-        for code in all_stops:
-            level = random.choices(["SEA", "SDA", "LSD"], weights=[0.6, 0.3, 0.1])[0]
-            snapshots.append((code, None, level))
+        seen_stops = set()
+        if live_file.exists():
+            raw_live = json.loads(live_file.read_text())
+            for item in raw_live:
+                sc = str(item.get("stop_code", "")).strip()
+                svc = item.get("service_no")
+                lvl = str(item.get("load_level", "SEA")).strip()
+                if sc in valid_stops and lvl in ("SEA", "SDA", "LSD"):
+                    snapshots.append((sc, str(svc)[:10] if svc else None, lvl))
+                    seen_stops.add(sc)
+
+        for sc in valid_stops:
+            if sc not in seen_stops:
+                snapshots.append((sc, None, "SEA"))
 
         cur.executemany(
             """
@@ -502,8 +520,7 @@ def ingest_live_crowd_snapshots(conn):
             snapshots,
         )
     conn.commit()
-    print(f"  Inserted {len(snapshots)} live crowd snapshots.")
-
+    print(f"  Inserted {len(snapshots)} live crowd snapshots ({len(seen_stops)} stops with active LTA arrivals).")
 
 def ingest_sample_profiles_and_routes(conn):
     print("\n[9/9] Ingesting Commuter Profiles & Saved Routes...")
@@ -579,11 +596,12 @@ def ingest_sample_profiles_and_routes(conn):
                         (p_code, label, lat, lon, lon, lat),
                     )
 
-        # Refresh materialized view mv_sheltered_access after all spatial tables are populated
+        # Refresh materialized view mv_sheltered_access and update planner statistics
         cur.execute("REFRESH MATERIALIZED VIEW mv_sheltered_access;")
+        cur.execute("ANALYZE;")
 
     conn.commit()
-    print("  Inserted sample profiles, synced landmark postals, and refreshed mv_sheltered_access.")
+    print("  Inserted sample profiles, synced landmark postals, refreshed mv_sheltered_access, and ran ANALYZE.")
 
 def main():
     print("=========================================================")
@@ -593,6 +611,14 @@ def main():
 
     conn = get_pg_connection()
     try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE saved_route_stop, commuter_saved_route, saved_route, commuter_profile, "
+                "live_crowd_snapshot, historical_congestion_log, linkway_stop_access, "
+                "transit_route_segment, transit_service, transit_stop, covered_linkway, hdb_building "
+                "RESTART IDENTITY CASCADE;"
+            )
+        conn.commit()
         valid_stops = ingest_transit_stops(conn)
         ingest_transit_services(conn)
         ingest_transit_route_segments(conn, valid_stops)

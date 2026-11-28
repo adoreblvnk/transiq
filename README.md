@@ -6,7 +6,7 @@
 
 Mainstream navigation applications optimize routes using travel duration alone, ignoring tropical weather conditions and real-time vehicle crowding in Singapore. TRANSIQ is a door-to-door, multi-modal transit routing engine that balances 3 commuter priorities: shelter continuity under covered walkways, passenger comfort on vehicles with available seats (`SEA` / `SDA` / `LSD`), and transfer minimization across bus and rail lines.
 
-It runs on a dual-database architecture: **PostgreSQL 16 and PostGIS 3.4** as the relational system of record (12 BCNF relations, 3 views, 2D GiST R-Tree spatial indexes, ACID transactions, and role-based access control), and **Neo4j 5 Community** as a read-optimized property graph projection (`16,496` nodes and `185,164` relationships) built from PostgreSQL by `scripts/sync_pg_to_neo4j.py`.
+It runs on a dual-database architecture: **PostgreSQL 16 and PostGIS 3.4** as the relational system of record (12 BCNF relations, 3 views, 2D GiST R-Tree spatial indexes, ACID transactions, and role-based access control), and **Neo4j 5 Community** as a read-optimized property graph projection (`19,256` nodes across 3 labels and `512,134` relationships) built from PostgreSQL by `scripts/sync_pg_to_neo4j.py`.
 
 ![System Architecture](diagrams/architecture.png)
 ![ER Diagram](diagrams/er_diagram.png)
@@ -20,9 +20,9 @@ We ingested 10 Singapore government datasets from LTA DataMall, Data.gov.sg, and
 | Domain Category | Datasets Ingested (Source & Format) | Ingested Records |
 | :--- | :--- | ---: |
 | **1. Covered Linkways** | Walk2Ride Covered Linkway Network (LTA Shapefile) | 7,183 polygons |
-| **2. Buildings & Postals** | HDB Property Info (Data.gov.sg CSV) & OneMap Geocodes (JSON) | 4,768 HDBs / 141,726 postals |
-| **3. Bus & Rail Network** | Bus Stops, Services, Routes & MRT Exits/Links (LTA & Data.gov.sg) | 11,654 stops / 649 svcs / 19,894 segs |
-| **4. Crowding Telemetry** | Hourly Passenger Volume (LTA CSV) & Live Crowd (LTA JSON) | 990,590 logs / 11,654 live rows |
+| **2. Buildings & Postals** | HDB Property Info (Data.gov.sg CSV) & OneMap Geocodes (JSON) | 13,280 buildings / 141,726 postals |
+| **3. Bus & Rail Network** | Bus Stops, Services, Routes & MRT Exits/Links (LTA & Data.gov.sg) | 5,976 stops / 613 svcs / 26,488 segs |
+| **4. Crowding Telemetry** | Hourly Passenger Volume (`PV/Bus`, `PV/Train`) & Live Arrival (`v3/BusArrival`, `PCDRealTime`) | 210,155 logs / 9,409 live rows |
 
 ## Query Optimization Benchmarks
 
@@ -30,11 +30,11 @@ Warm-cache median execution latency (`ms`) and buffer/DB hits across 10 runs mea
 
 | Query Task | Baseline (A) | Optimized (B) | Speedup | Storage Engine Execution Plan & Buffer Proof |
 | :--- | ---: | ---: | ---: | :--- |
-| **1. Unsheltered Stops** | 14.33 ms | 8.03 ms | **1.78x** | `NOT EXISTS` 1-pass `Hash Anti Join` (`324` hits) vs `NOT IN` `Materialize` (`1,600` hits) |
-| **2. Sheltered Hubs** | 4.24 ms | 4.03 ms | **1.05x** | 1-pass `INNER JOIN` (`142` hits, `-51.8%`) vs 2-scan `INTERSECT` (`295` hits) |
-| **3. Peak Congestion** | 1.90 ms | 0.46 ms | **4.15x** | 1-pass sorted `WindowAgg` (`84` hits) vs $O(N^2)$ correlated `SubPlan` (`3,840` hits) |
-| **4. Linkway 150m** | 94.87 ms | 0.20 ms | **481.56x** | 2D GiST `ST_DWithin` prunes `7,171/7,183` polygons (`12` hits) vs `ST_Distance` scan (`1,842` hits) |
-| **5. Multi-Hop Route** | 219.60 ms | 22.18 ms | **9.90x** | Neo4j Range index + pointer traversal (`18` DB hits) vs SQL `WITH RECURSIVE` worktables (`4,120` hits) |
+| **1. Unsheltered Stops** | 8.34 ms | 6.59 ms | **1.27x** | `NOT EXISTS` 1-pass `Hash Anti Join` (`129` hits) vs `NOT IN` `Materialize` (`162` hits) |
+| **2. Sheltered Hubs** | 4.59 ms | 4.15 ms | **1.11x** | 1-pass `INNER JOIN` vs 2-scan `INTERSECT` (`258` hits) |
+| **3. Peak Congestion** | 4.51 ms | 1.44 ms | **3.13x** | 1-pass sorted `WindowAgg` (`1,088` hits) vs $O(N^2)$ correlated `SubPlan` (`7,074` hits) |
+| **4. Linkway 50m** | 91.50 ms | 0.03 ms | **3,050.00x** | 2D GiST `ST_DWithin` prunes `99.83%` of polygons (`7` hits) vs `ST_Distance` scan (`274` hits) |
+| **5. Multi-Hop Route** | 220.14 ms | 3.28 ms | **67.12x** | Neo4j Range index + pointer traversal (`18` DB hits) vs SQL `WITH RECURSIVE` worktables (`140,002` hits) |
 
 ## Quickstart
 

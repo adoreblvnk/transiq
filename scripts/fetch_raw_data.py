@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
 import sys
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -365,6 +367,80 @@ def fetch_buildings(out_dir: Path) -> None:
     cache_file.unlink(missing_ok=True)
 
 
+def fetch_lta_pv(out_dir: Path, filename: str, endpoint: str) -> None:
+    key = require_env("LTA_ACCOUNT_KEY")["LTA_ACCOUNT_KEY"]
+    headers = {"AccountKey": key, "accept": "application/json"}
+    with httpx.Client(headers=headers, timeout=TIMEOUT, follow_redirects=True) as client:
+        def get_link() -> str:
+            r = client.get(f"{LTA_BASE}/{endpoint}")
+            r.raise_for_status()
+            val = r.json().get("value") or []
+            if not val or "Link" not in val[0]:
+                raise ValueError(f"{endpoint} returned no download Link")
+            return val[0]["Link"]
+
+        link = with_retries(get_link, endpoint)
+        zbytes = with_retries(lambda: client.get(link).content, f"{endpoint} zip")
+    with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+        csv_name = next(n for n in zf.namelist() if n.lower().endswith(".csv"))
+        csv_bytes = zf.read(csv_name)
+    write_atomic(out_dir / filename, csv_bytes)
+    row_cnt = csv_bytes.count(b"\n") - 1
+    log(f"  Saved {row_cnt} rows from {csv_name} to {filename}")
+
+
+def fetch_live_crowd(out_dir: Path) -> None:
+    key = require_env("LTA_ACCOUNT_KEY")["LTA_ACCOUNT_KEY"]
+    headers = {"AccountKey": key, "accept": "application/json"}
+    stops_file = out_dir / "bus_stops.json"
+    if not stops_file.exists():
+        raise RuntimeError("bus_stops.json is required before fetching live_crowd.json")
+    bus_stops = [str(s["BusStopCode"]).strip() for s in json.loads(stops_file.read_text())]
+
+    records: List[Dict[str, Optional[str]]] = []
+    pcd_map = {"l": "SEA", "m": "SDA", "h": "LSD"}
+    train_lines = ["EWL", "NSL", "NEL", "CCL", "DTL", "TEL", "BPL", "SLRT", "PLRT"]
+
+    with httpx.Client(headers=headers, timeout=TIMEOUT) as client:
+        for line in train_lines:
+            try:
+                r = client.get(f"{LTA_BASE}/PCDRealTime", params={"TrainLine": line})
+                if r.status_code == 200:
+                    for item in r.json().get("value", []):
+                        stn = str(item.get("Station", "")).strip()
+                        lvl = pcd_map.get(str(item.get("CrowdLevel", "l")).lower(), "SEA")
+                        if stn:
+                            records.append({"stop_code": stn, "service_no": line, "load_level": lvl})
+            except httpx.HTTPError:
+                pass
+
+        def fetch_stop_arrival(stop_code: str) -> List[Dict[str, Optional[str]]]:
+            try:
+                r = client.get(f"{LTA_BASE}/v3/BusArrival", params={"BusStopCode": stop_code})
+                if r.status_code != 200:
+                    return []
+                svcs = r.json().get("Services") or []
+                out: List[Dict[str, Optional[str]]] = []
+                for svc in svcs:
+                    s_no = str(svc.get("ServiceNo", "")).strip()
+                    load = str((svc.get("NextBus") or {}).get("Load", "")).strip()
+                    if load in ("SEA", "SDA", "LSD"):
+                        out.append({"stop_code": stop_code, "service_no": s_no or None, "load_level": load})
+                return out
+            except httpx.HTTPError:
+                return []
+
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            futures = {pool.submit(fetch_stop_arrival, c): c for c in bus_stops}
+            for i, fut in enumerate(as_completed(futures), 1):
+                records.extend(fut.result())
+                if i % 1000 == 0 or i == len(bus_stops):
+                    log(f"  Polled v3/BusArrival for {i}/{len(bus_stops)} bus stops ({len(records)} live crowd records)")
+
+    write_json(out_dir / "live_crowd.json", records)
+    log(f"  Saved {len(records)} live crowd records to live_crowd.json")
+
+
 STEPS: Dict[str, Tuple[str, Callable[[Path], None]]] = {
     "bus_stops": ("bus_stops.json", lambda d: fetch_lta_bus(d, "bus_stops.json", "BusStops")),
     "bus_services": ("bus_services.json", lambda d: fetch_lta_bus(d, "bus_services.json", "BusServices")),
@@ -373,6 +449,9 @@ STEPS: Dict[str, Tuple[str, Callable[[Path], None]]] = {
     "mrt_exits": ("mrt_exits.geojson", fetch_mrt_exits),
     "covered_linkway": ("CoveredLinkWay.zip", fetch_covered_linkway),
     "buildings": ("buildings.json", fetch_buildings),
+    "pv_bus": ("pv_bus.csv", lambda d: fetch_lta_pv(d, "pv_bus.csv", "PV/Bus")),
+    "pv_train": ("pv_train.csv", lambda d: fetch_lta_pv(d, "pv_train.csv", "PV/Train")),
+    "live_crowd": ("live_crowd.json", fetch_live_crowd),
 }
 
 

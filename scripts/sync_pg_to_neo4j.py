@@ -2,7 +2,7 @@
 """
 TRANSIQ — PostgreSQL to Neo4j Graph Projection Engine
 Projects relational transit topology and spatial buffers into Neo4j:
-- Nodes: (:HDBBlock), (:BusStop), (:MRTExit), (:CommercialBuilding)
+- Nodes: (:Building), (:BusStop), (:MRTExit)
 - Edges:
   - [:TRANSIT_RIDE {service, avg_duration_min, distance_km, live_load}]
   - [:SHELTERED_WALK {distance_m, is_covered: true, has_ramp: true, barrier_free: true}]
@@ -14,18 +14,15 @@ Uses batched Cypher UNWIND transactions for optimal throughput.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
 
 import psycopg
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
 
-# Setup root directory
 ROOT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT_DIR / ".env")
 
@@ -53,13 +50,19 @@ def get_neo4j_driver():
 
 
 def setup_constraints(session):
-    print("Setting up Neo4j constraints and indexes...")
+    print("Clearing existing graph and setting up Neo4j constraints...", flush=True)
+    while True:
+        c = session.run("MATCH ()-[r]->() WITH r LIMIT 10000 DELETE r RETURN count(*) AS c").single()["c"]
+        if c == 0:
+            break
+    session.run("MATCH (n) DETACH DELETE n")
     constraints = [
-        "CREATE CONSTRAINT unique_hdb_postal IF NOT EXISTS FOR (h:HDBBlock) REQUIRE h.postal_code IS UNIQUE",
+        "DROP CONSTRAINT unique_hdb_postal IF EXISTS",
+        "DROP CONSTRAINT unique_comm_postal IF EXISTS",
+        "DROP INDEX idx_building_postal IF EXISTS",
+        "CREATE CONSTRAINT unique_building_postal IF NOT EXISTS FOR (b:Building) REQUIRE b.postal_code IS UNIQUE",
         "CREATE CONSTRAINT unique_bus_stop IF NOT EXISTS FOR (b:BusStop) REQUIRE b.code IS UNIQUE",
         "CREATE CONSTRAINT unique_mrt_exit IF NOT EXISTS FOR (m:MRTExit) REQUIRE m.id IS UNIQUE",
-        "CREATE CONSTRAINT unique_comm_postal IF NOT EXISTS FOR (c:CommercialBuilding) REQUIRE c.postal_code IS UNIQUE",
-        "CREATE INDEX idx_building_postal IF NOT EXISTS FOR (b:Building) ON (b.postal_code)",
         "CREATE INDEX idx_bus_stop_name IF NOT EXISTS FOR (b:BusStop) ON (b.name)",
         "CREATE INDEX idx_mrt_exit_stn IF NOT EXISTS FOR (m:MRTExit) ON (m.station_code)",
     ]
@@ -68,9 +71,8 @@ def setup_constraints(session):
 
 
 def sync_nodes(pg_conn, session):
-    print("\n--- Projecting Graph Nodes ---")
+    print("\n--- Projecting Graph Nodes ---", flush=True)
     with pg_conn.cursor() as cur:
-        # 1. Bus Stops
         cur.execute("SELECT stop_code, stop_name, latitude, longitude FROM transit_stop WHERE stop_type = 'BUS_STOP';")
         bus_stops = [
             {"code": r[0], "name": r[1], "lat": float(r[2]), "lon": float(r[3])}
@@ -108,70 +110,30 @@ def sync_nodes(pg_conn, session):
                 batch=batch,
             )
 
-        # 3. HDB Blocks
+        # 3. Buildings (Unified under :Building without HDB vs Commercial discrimination)
         cur.execute("SELECT postal_code, block_no, street_name, town, latitude, longitude FROM hdb_building;")
-        hdbs = [
-            {"postal_code": r[0], "block_no": r[1], "street_name": r[2], "town": r[3], "lat": float(r[4]), "lon": float(r[5])}
+        buildings = [
+            {
+                "postal_code": r[0],
+                "block_no": r[1],
+                "street_name": r[2],
+                "town": r[3],
+                "name": f"Blk {r[1]} {r[2]}" if r[1] != "HUB" else r[2],
+                "lat": float(r[4]),
+                "lon": float(r[5]),
+            }
             for r in cur.fetchall()
         ]
-        print(f"Projecting {len(hdbs)} HDBBlock nodes...")
-        for i in range(0, len(hdbs), BATCH_SIZE):
-            batch = hdbs[i:i + BATCH_SIZE]
+        print(f"Projecting {len(buildings)} Building nodes...")
+        for i in range(0, len(buildings), BATCH_SIZE):
+            batch = buildings[i:i + BATCH_SIZE]
             session.run(
                 """
                 UNWIND $batch AS row
-                MERGE (h:HDBBlock {postal_code: row.postal_code})
-                SET h:Building, h.block_no = row.block_no, h.street_name = row.street_name, h.town = row.town,
-                    h.lat = row.lat, h.lon = row.lon,
-                    h.location = point({latitude: row.lat, longitude: row.lon})
-                """,
-                batch=batch,
-            )
-
-        # 4. Commercial Buildings (Key Hubs + from buildings.json)
-        anchor_commercial = [
-            {"postal_code": "648886", "name": "Jurong Point Mall", "lat": 1.3397, "lon": 103.7067},
-            {"postal_code": "048616", "name": "Raffles Place CBD Tower", "lat": 1.2840, "lon": 103.8515},
-            {"postal_code": "238839", "name": "Orchard Central Hub", "lat": 1.3008, "lon": 103.8398},
-            {"postal_code": "529536", "name": "Tampines 1 Shopping Mall", "lat": 1.3542, "lon": 103.9452},
-            {"postal_code": "738099", "name": "Woodlands Civic Centre", "lat": 1.4360, "lon": 103.7865},
-            {"postal_code": "579837", "name": "Junction 8 Bishan", "lat": 1.3506, "lon": 103.8488},
-            {"postal_code": "138683", "name": "Fusionopolis One-North", "lat": 1.2989, "lon": 103.7876},
-        ]
-        comm_list = list(anchor_commercial)
-        seen_postals = {c["postal_code"] for c in comm_list}
-
-        bldgs_file = ROOT_DIR / "data" / "raw" / "buildings.json"
-        if bldgs_file.exists():
-            with open(bldgs_file) as f:
-                all_bldgs = json.load(f)
-
-            comm_keywords = ["MALL", "CENTRE", "TOWER", "BUILDING", "PLAZA", "COMPLEX", "POINT", "HUB"]
-            for b in all_bldgs:
-                name = str(b.get("BUILDING", "")).strip().upper()
-                postal = str(b.get("POSTAL", "")).strip().zfill(6)
-                if len(postal) == 6 and postal.isdigit() and postal not in seen_postals:
-                    if any(kw in name for kw in comm_keywords) and "HDB" not in name:
-                        lat = float(b["LATITUDE"])
-                        lon = float(b["LONGITUDE"])
-                        if 1.0 <= lat <= 1.5 and 103.0 <= lon <= 104.5:
-                            seen_postals.add(postal)
-                            comm_list.append({
-                                "postal_code": postal,
-                                "name": name[:100],
-                                "lat": lat,
-                                "lon": lon,
-                            })
-
-        print(f"Projecting {len(comm_list)} CommercialBuilding nodes...")
-        for i in range(0, len(comm_list), BATCH_SIZE):
-            batch = comm_list[i:i + BATCH_SIZE]
-            session.run(
-                """
-                UNWIND $batch AS row
-                MERGE (c:CommercialBuilding {postal_code: row.postal_code})
-                SET c:Building, c.name = row.name, c.lat = row.lat, c.lon = row.lon,
-                    c.location = point({latitude: row.lat, longitude: row.lon})
+                MERGE (b:Building {postal_code: row.postal_code})
+                SET b.name = row.name, b.block_no = row.block_no, b.street_name = row.street_name, b.town = row.town,
+                    b.lat = row.lat, b.lon = row.lon,
+                    b.location = point({latitude: row.lat, longitude: row.lon})
                 """,
                 batch=batch,
             )
@@ -180,7 +142,6 @@ def sync_nodes(pg_conn, session):
 def sync_transit_rides(pg_conn, session):
     print("\n--- Projecting TRANSIT_RIDE Edges ---")
     with pg_conn.cursor() as cur:
-        # Fetch transit route segments with live load levels
         cur.execute(
             """
             SELECT 
@@ -275,7 +236,6 @@ def sync_station_transfers(session):
             batch=batch,
         )
 
-    # Connect MRT Exits to Station Platform Codes
     print("Projecting Exit <-> Platform STATION_TRANSFER edges...")
     from scripts.mrt_data import MRT_LINES, get_station_exits_map
     exit_platform_transfers = []
@@ -313,11 +273,12 @@ def sync_station_transfers(session):
             batch=batch,
         )
 
+
 def sync_walkway_connections(pg_conn, session):
     print("\n--- Projecting SHELTERED_WALK & UNSHELTERED_WALK Edges ---")
     with pg_conn.cursor() as cur:
-        # A. Sheltered Walkways (HDB to Bus Stops connected via covered linkways)
-        print("Fetching sheltered HDB-to-BusStop links from PostGIS...")
+        # A. Sheltered Walkways (Building to Bus Stops connected via covered linkways)
+        print("Fetching sheltered Building-to-BusStop links from PostGIS...")
         t0 = time.time()
         cur.execute(
             """
@@ -335,15 +296,15 @@ def sync_walkway_connections(pg_conn, session):
             {"hdb_postal": r[0], "stop_code": r[1], "dist": float(r[2])}
             for r in cur.fetchall()
         ]
-        print(f"  Found {len(sheltered_hdb_bus)} sheltered HDB-to-Bus links in {time.time()-t0:.2f}s.")
+        print(f"  Found {len(sheltered_hdb_bus)} sheltered Building-to-Bus links in {time.time()-t0:.2f}s.")
 
-        print("Projecting SHELTERED_WALK (HDB <-> BusStop) edges...")
+        print("Projecting SHELTERED_WALK (Building <-> BusStop) edges...")
         for i in range(0, len(sheltered_hdb_bus), BATCH_SIZE):
             batch = sheltered_hdb_bus[i:i + BATCH_SIZE]
             session.run(
                 """
                 UNWIND $batch AS row
-                MATCH (h:HDBBlock {postal_code: row.hdb_postal})
+                MATCH (h:Building {postal_code: row.hdb_postal})
                 MATCH (b:BusStop {code: row.stop_code})
                 MERGE (h)-[r1:SHELTERED_WALK]->(b)
                 SET r1.distance_m = row.dist, r1.is_covered = true, r1.has_ramp = true, r1.barrier_free = true
@@ -353,8 +314,8 @@ def sync_walkway_connections(pg_conn, session):
                 batch=batch,
             )
 
-        # B. Sheltered Walkways (HDB to MRT Exits)
-        print("Fetching sheltered HDB-to-MRTExit links from PostGIS...")
+        # B. Sheltered Walkways (Building to MRT Exits)
+        print("Fetching sheltered Building-to-MRTExit links from PostGIS...")
         cur.execute(
             """
             SELECT DISTINCT
@@ -371,15 +332,15 @@ def sync_walkway_connections(pg_conn, session):
             {"hdb_postal": r[0], "stop_code": r[1], "dist": float(r[2])}
             for r in cur.fetchall()
         ]
-        print(f"  Found {len(sheltered_hdb_mrt)} sheltered HDB-to-MRT links.")
+        print(f"  Found {len(sheltered_hdb_mrt)} sheltered Building-to-MRT links.")
 
-        print("Projecting SHELTERED_WALK (HDB <-> MRTExit) edges...")
+        print("Projecting SHELTERED_WALK (Building <-> MRTExit) edges...")
         for i in range(0, len(sheltered_hdb_mrt), BATCH_SIZE):
             batch = sheltered_hdb_mrt[i:i + BATCH_SIZE]
             session.run(
                 """
                 UNWIND $batch AS row
-                MATCH (h:HDBBlock {postal_code: row.hdb_postal})
+                MATCH (h:Building {postal_code: row.hdb_postal})
                 MATCH (m:MRTExit {id: row.stop_code})
                 MERGE (h)-[r1:SHELTERED_WALK]->(m)
                 SET r1.distance_m = row.dist, r1.is_covered = true, r1.has_ramp = true, r1.barrier_free = true
@@ -422,34 +383,8 @@ def sync_walkway_connections(pg_conn, session):
                 batch=batch,
             )
 
-        # D. Sheltered Walkways (CommercialBuilding to MRT Exits and Bus Stops)
-        session.run(
-            """
-            MATCH (c:CommercialBuilding), (m:MRTExit)
-            WHERE point.distance(c.location, m.location) <= 450
-            MERGE (m)-[r1:SHELTERED_WALK]->(c)
-            SET r1.distance_m = round(point.distance(c.location, m.location)),
-                r1.is_covered = true, r1.has_ramp = true, r1.barrier_free = true
-            MERGE (c)-[r2:SHELTERED_WALK]->(m)
-            SET r2.distance_m = round(point.distance(c.location, m.location)),
-                r2.is_covered = true, r2.has_ramp = true, r2.barrier_free = true
-            """
-        )
-        session.run(
-            """
-            MATCH (c:CommercialBuilding), (b:BusStop)
-            WHERE point.distance(c.location, b.location) <= 350
-            MERGE (b)-[r1:SHELTERED_WALK]->(c)
-            SET r1.distance_m = round(point.distance(c.location, b.location)),
-                r1.is_covered = true, r1.has_ramp = true, r1.barrier_free = true
-            MERGE (c)-[r2:SHELTERED_WALK]->(b)
-            SET r2.distance_m = round(point.distance(c.location, b.location)),
-                r2.is_covered = true, r2.has_ramp = true, r2.barrier_free = true
-            """
-        )
-
-        # D. Unsheltered Walkways (HDB to nearby Bus Stops NOT covered by linkways)
-        print("Fetching unsheltered HDB-to-BusStop links from PostGIS...")
+        # D. Unsheltered Walkways (Building to nearby Bus Stops NOT covered by linkways)
+        print("Fetching unsheltered Building-to-BusStop links from PostGIS...")
         cur.execute(
             """
             SELECT DISTINCT
@@ -466,7 +401,7 @@ def sync_walkway_connections(pg_conn, session):
             {"hdb_postal": r[0], "stop_code": r[1], "dist": float(r[2])}
             for r in cur.fetchall()
         ]
-        print(f"  Found {len(unsheltered_hdb_bus)} unsheltered HDB-to-Bus links.")
+        print(f"  Found {len(unsheltered_hdb_bus)} unsheltered Building-to-Bus links.")
 
         print("Projecting UNSHELTERED_WALK edges...")
         for i in range(0, len(unsheltered_hdb_bus), BATCH_SIZE):
@@ -474,7 +409,7 @@ def sync_walkway_connections(pg_conn, session):
             session.run(
                 """
                 UNWIND $batch AS row
-                MATCH (h:HDBBlock {postal_code: row.hdb_postal})
+                MATCH (h:Building {postal_code: row.hdb_postal})
                 MATCH (b:BusStop {code: row.stop_code})
                 MERGE (h)-[r1:UNSHELTERED_WALK]->(b)
                 SET r1.distance_m = row.dist, r1.is_covered = false
@@ -502,7 +437,6 @@ def main():
             sync_station_transfers(session)
             sync_walkway_connections(pg_conn, session)
 
-            # Verification Counts
             res = session.run("MATCH (n) RETURN count(n) AS total_nodes").single()
             total_nodes = res["total_nodes"] if res else 0
 

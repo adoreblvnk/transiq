@@ -18,7 +18,7 @@
 
 # 1. System Overview & Prerequisites
 
-**TRANSIQ** is a multi-modal transit routing and crowding analytics system for Singapore powered by a dual-database backend: **PostgreSQL 16 and PostGIS 3.4** as the relational system of record (`12` BCNF tables, `3` views, 2D GiST R-Tree spatial indexes, ACID transactions, and role-based access control) and **Neo4j 5 Community** as the read-optimized property graph projection (`16,496` nodes and `185,164` relationships), served by a **FastAPI** backend and web interface.
+**TRANSIQ** is a multi-modal transit routing and crowding analytics system for Singapore powered by a dual-database backend: **PostgreSQL 16 and PostGIS 3.4** as the relational system of record (`12` BCNF tables, `3` views, 2D GiST R-Tree spatial indexes, ACID transactions, and role-based access control) and **Neo4j 5 Community** as the read-optimized property graph projection (`19,256` nodes across 3 labels and `512,134` relationships), served by a **FastAPI** backend and web interface.
 
 ## 1.1 Hardware & Software Requirements
 
@@ -78,7 +78,7 @@ All 10 Singapore government datasets are pre-bundled in `data/raw.zip` (and pre-
 unzip -o data/raw.zip -d data/
 ```
 
-This populates `bus_stops.json` (11,209 bus stops), `bus_routes.json` (19,576 bus segments), `bus_services.json` (641 services), `buildings.json` (141,726 OneMap building geocodes), `hdb_property_info.csv` (4,768 HDB residential blocks), `mrt_exits.geojson` (445 MRT and LRT exits), and `CoveredLinkWay.zip` (7,183 LTA Walk2Ride covered linkway polygons).
+This populates `bus_stops.json` (5,210 bus stops), `bus_routes.json` (26,972 bus segments), `bus_services.json` (805 service entries), `buildings.json` (13,212 geocoded buildings), `hdb_property_info.csv` (13,392 HDB residential blocks), `mrt_exits.geojson` (613 MRT and LRT exits), `CoveredLinkWay.zip` (7,183 LTA Walk2Ride covered linkway polygons), `pv_bus.csv` (203,649 bus passenger volume logs), `pv_train.csv` (7,380 train passenger volume logs), and `live_crowd.json` (4,762 live arrival load snapshots).
 
 <div class="page-break"></div>
 
@@ -94,11 +94,11 @@ docker compose up -d
 
 When `transiq_postgres` starts for the first time, it automatically executes:
 * `database/01_schema.sql`: Creates PostGIS extensions, all 12 BCNF tables, 7 `1:N` foreign keys and 3 `M:N` junction tables (`ON DELETE CASCADE`), domain `CHECK` constraints, 2D GiST R-Tree spatial indexes, and database roles (`transiq_guest` and `transiq_admin`).
-* `database/02_views.sql`: Creates Materialized View `mv_sheltered_access` (`91,328` rows indexed by `idx_mv_sheltered_access_pk`), `v_sheltered_access`, `v_peak_congestion`, `v_comfort_routes`, and role-based `GRANT` / `REVOKE` permissions.
+* `database/02_views.sql`: Creates Materialized View `mv_sheltered_access` (`398,893` rows indexed by `idx_mv_sheltered_access_pk`), `v_sheltered_access`, `v_peak_congestion`, `v_comfort_routes`, and role-based `GRANT` / `REVOKE` permissions.
 
 ## Step 5: Ingest Relational Data and Project the Neo4j Property Graph
 
-Run the ingestion worker to populate the 12 PostgreSQL tables and refresh `mv_sheltered_access`, then run the graph sync worker to project `16,496` nodes and `185,164` relationships into Neo4j using batched Cypher `UNWIND` transactions:
+Run the ingestion worker to populate the 12 PostgreSQL tables and refresh `mv_sheltered_access`, then run the graph sync worker to project `19,256` nodes and `512,134` relationships into Neo4j using batched Cypher `UNWIND` transactions:
 
 ```bash
 # 1. Load 10 datasets into PostgreSQL + PostGIS and refresh mv_sheltered_access

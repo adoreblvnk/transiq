@@ -106,8 +106,8 @@ def ensure_postal_in_graph(session, postal_code: str) -> bool:
     # Dynamically inject node and connect to transit
     session.run(
         """
-        MERGE (n:HDBBlock {postal_code: $postal})
-        SET n:Building, n.name = $name, n.lat = $lat, n.lon = $lon,
+        MERGE (n:Building {postal_code: $postal})
+        SET n.name = $name, n.lat = $lat, n.lon = $lon,
             n.location = point({latitude: $lat, longitude: $lon})
         WITH n
         MATCH (s) WHERE (s:BusStop OR s:MRTExit) AND (EXISTS { MATCH (s)-[:TRANSIT_RIDE]-() } OR s:MRTExit)

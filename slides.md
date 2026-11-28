@@ -1,8 +1,9 @@
 ---
 theme: slidev-theme-tahta
-title: "TRANSIQ: Sheltered Transit Routing"
+title: "TRANSIQ: <em>Sheltered Transit</em> Routing"
 themeConfig:
   variant: minimal
+  accent: '#0f6738'
 mdc: true
 routerMode: hash
 layout: cover
@@ -11,48 +12,47 @@ foot: Annie Goh
 ---
 
 <!--
-Hello everyone, we are Team G42, presenting TRANSIQ, our relational and non-relational database application for sheltered transit routing in Singapore. I am Annie Goh, covering our application motivation and real-world datasets. Tan Yan Qi will walk through our conceptual ER diagram, BCNF schema refinement, and property graph model. Zayne Nicholas Lee, Ryan Ke, and Joseph Poon will then demonstrate our application live alongside our SQL queries, NoSQL graph traversal, query optimization, and transaction concurrency proofs.
+Hi everyone, we are Team G42 and this is TRANSIQ, our sheltered transit routing system for Singapore. I'm Annie, and I'll start with our motivation and datasets.
 -->
 
 ---
 layout: columns
-title: Application Motivation & Dual-DBMS Scope
+title: Application Motivation & <em>Dual-DBMS</em> Scope
 foot: Annie Goh
 columns:
   - title: Routing Objectives
     items:
-      - "Covered walkway shelter (100 km+)"
-      - "Vehicle seat load (SEA, SDA, LSD)"
-      - "Transfer minimization"
+      - "Balances <mark>covered walkway shelter</mark> (100 km+)"
+      - "Tracks <mark>vehicle seat load</mark> (SEA, SDA, LSD)"
+      - "Optimizes <mark>transfer count</mark>"
   - title: Relational Database (RDBMS)
     items:
-      - "BCNF schema refinement (12 tables)"
-      - "ACID transactions & integrity constraints"
-      - "2D R-Tree spatial joins"
+      - "Enforces <mark>BCNF schema refinement</mark> (12 tables)"
+      - "Guarantees <mark>ACID transactions</mark> & <mark>integrity constraints</mark>"
+      - "Executes <mark>2D spatial joins</mark>"
   - title: Graph Database (NoSQL)
     items:
-      - "Nodes, labels & edge properties"
-      - "Denormalized walkway & transit links"
-      - "Local-step traversal (1 to 45 hops)"
+      - "Models stops and buildings as <mark>nodes</mark>"
+      - "Stores denormalized walk and transit properties"
+      - "Traverses 1 to 45 hops via <mark>local adjacency links</mark>"
 ---
 
 <!--
-Existing transit routers optimize travel duration alone, ignoring heavy rain and crowded trains. TRANSIQ optimizes across 3 factors: covered walkway shelter, vehicle seat load, and transfers. To achieve both data consistency and fast pathfinding, we combine a relational DBMS for BCNF normalization, ACID transactions, and spatial joins with a NoSQL graph DBMS for multi-hop path traversal.
+Standard transit apps only optimize for travel time. Because of that, during heavy rain they will route you across an open car park just to save a few seconds, or put you onto a packed train when an empty bus is running along the same road. To fix that, we need to balance three things at once: shelter coverage, seat availability, and transfers. No single database handles all of that well on its own. So we use a relational database to enforce strict schema rules, transactions, and spatial joins over walkway polygons, and then we pair it with a graph database so we can traverse multi-hop transit routes using direct node pointers.
 -->
 
 ---
 layout: two-cols
-title: Real-World Datasets & Data Cleaning
+title: Real-World Datasets & <em>Data Cleaning</em>
 foot: Annie Goh
 ---
 
 <Grid :data="[
   ['Domain', 'Dataset Source', 'Tuples Loaded'],
   ['Covered Linkways', 'LTA Walk2Ride Shapefile', '7,183 polygons'],
-  ['Buildings & Postals', 'Data.gov.sg & OneMap', '4,768 HDBs / 141,726 postals'],
-  ['Transit Network', 'LTA & Data.gov.sg', '11,654 stops / 19,894 segments'],
-  ['Crowding Telemetry', 'LTA DataMall', '990,590 hourly / 11,654 live']
-]" head />
+  ['Buildings & Postals', 'Data.gov.sg & OneMap', '13,280 bldgs / 141,726 postals'],
+  ['Transit Network', 'LTA & Data.gov.sg', '5,976 stops / 26,488 segments'],
+  ['Crowding Telemetry', 'LTA DataMall', '210,155 hourly / 9,409 live']
 
 ::right::
 
@@ -62,15 +62,15 @@ foot: Annie Goh
   <Stat value="38" unit="/ 445" label="MRT Exits Corrected" tone="warn" />
 </div>
 
-- Corrected 38 MRT exits with placeholder `(1.35, 103.82)` via OneMap API before spatial joins
+- Corrected 38 MRT exits with <mark>placeholder (1.35, 103.82)</mark> via OneMap API before <mark>spatial joins</mark>
 
 <!--
-We collected 10 real-world Singapore government datasets across 4 domains: 7,183 covered linkway polygons, 4,768 HDB blocks and 141,726 OneMap postals, 11,654 transit stops and 19,894 route segments, and 990,590 hourly congestion logs. During requirement and data analysis, we found 38 out of 445 MRT exits had placeholder coordinates (1.35, 103.82) inside the central nature reserve and restored their true coordinates via OneMap before loading.
+To build this network, we pulled 10 real-world government datasets covering walkways, buildings, transit routes, and nearly a million passenger volume logs. When we inspected the raw MRT exit data, we found that 38 out of 445 exits had placeholder coordinates that placed them right in the middle of the central nature reserve. If we left those in, our spatial join would fail to link those stations to nearby walkways. So before loading the tables, our pipeline queried the OneMap API to restore their true coordinates.
 -->
 
 ---
 layout: default
-title: Dual-DBMS System Architecture
+title: <em>Dual-DBMS</em> System Architecture
 foot: Tan Yan Qi
 ---
 
@@ -79,257 +79,255 @@ foot: Tan Yan Qi
 <div class="grid grid-cols-3 gap-6 mt-6">
   <div>
     <h4>Relational Storage Tier</h4>
-    <p>Master tables, BCNF constraints, views, and 2D spatial join pre-computation.</p>
+    <p>Master tables, <mark>BCNF constraints</mark>, views, and <mark>2D spatial join</mark> pre-computation.</p>
   </div>
   <div>
     <h4>Graph Projection Tier</h4>
-    <p>Projects foreign keys and spatial buffers into nodes and relationships.</p>
+    <p>Projects <mark>foreign keys</mark> and <mark>spatial buffers</mark> into nodes and relationships.</p>
   </div>
   <div>
     <h4>Application &amp; Pool Tier</h4>
-    <p>Connection pools serving DML transactions, analytical views, and routing.</p>
+    <p><mark>Connection pools</mark> serving <mark>DML transactions</mark>, analytical views, and routing.</p>
   </div>
 </div>
 
 <!--
-Thank you, Annie. Slide 4 shows our 3-tier system architecture at its native aspect ratio. The relational tier stores our master tables and pre-computes spatial walkway joins; the synchronisation pipeline projects that connectivity into the graph tier; and the FastAPI application tier queries both databases through persistent connection pools.
+I'm Yan Qi. Because we use two databases, we need a clear division of labor between them. PostgreSQL acts as our primary source of truth where all raw datasets land and where we pre-compute 2D spatial walkway joins. Once those spatial links are computed, our sync worker projects the resulting network into Neo4j, and our backend serves both databases through persistent connection pools.
 -->
 
 ---
 layout: default
-title: "Conceptual Design: Entity-Relationship Diagram"
+title: "Conceptual Design: <em>Entity-Relationship</em> Diagram"
 foot: Tan Yan Qi
 ---
 
 <img src="./diagrams/er_diagram.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-Slide 5 shows our complete Entity-Relationship diagram across all 12 relations, including entity attributes, data types, primary and foreign keys, 7 1:N relationships, and 3 M:N associative junction tables (linkway_stop_access, commuter_saved_route, and saved_route_stop).
+At the conceptual level, our relational schema has 12 tables across three areas: physical transit infrastructure, user route preferences, and crowding logs. Since a covered linkway can shelter multiple transit stops and a user can save multiple routes, we model those many-to-many relationships using three associative junction tables.
 -->
 
 ---
 layout: columns
-title: Schema Refinement & BCNF Normalization
+title: Schema Refinement & <em>BCNF</em> Normalization
 foot: Tan Yan Qi
 columns:
   - title: Eliminating Redundancy
     items:
       - "Composite key (service_no, direction, stop_sequence)"
-      - "Partial FD: service_no -> operator, mode"
-      - "Causes update & deletion anomalies across 40+ stops"
+      - "<mark>service_no -> operator, mode</mark> is a <mark>partial dependency</mark>"
+      - "Repeats operator data across 40+ stops per service"
   - title: BCNF Decomposition
     items:
-      - "Decomposed into transit_service (service_no PK)"
-      - "Every determinant X in X -> Y is a superkey"
-      - "Lossless join & dependency-preserving across 12 tables"
+      - "Decomposes <mark>transit_service</mark> (service_no PK)"
+      - "Every <mark>functional dependency X -> Y</mark> has a <mark>superkey determinant X</mark>"
+      - "Lossless join across all 12 relations"
   - title: Integrity Constraints
     items:
-      - "Entity & referential integrity (7 1:N FKs, 3 M:N tables)"
-      - "ON DELETE CASCADE across junction relations"
-      - "Domain CHECK bounds on coordinates & load codes"
+      - "Enforces <mark>entity integrity (PK)</mark> & <mark>referential integrity</mark>"
+      - "7 1:N FKs & 3 M:N tables with <mark>ON DELETE CASCADE</mark>"
+      - "Domain <mark>CHECK constraints</mark> on coordinates & loads"
 ---
 
 <!--
-Following our Week 4 Database Refinement lecture, Slide 6 explains how we eliminated update, insertion, and deletion anomalies. Storing operator and mode inside transit_route_segment creates a partial functional dependency on service_no. Decomposing transit_service ensures every determinant across all 12 relations is a superkey in strict Boyce-Codd Normal Form, backed by cascading foreign keys and domain CHECK constraints.
+To prevent data anomalies when routes or schedules change, we refined all 12 tables into Boyce-Codd Normal Form. For example, in our route segment table, each row is identified by service number, direction, and stop sequence. If we stored the bus operator and transit mode inside that table, those columns would depend only on the service number, which repeats the same operator across 40 stops and causes update anomalies. By splitting service metadata into its own table, every functional dependency across our schema has a superkey determinant. We also back this up with cascading foreign keys and domain check constraints so invalid coordinates or orphaned rows can never enter the database.
 -->
 
 ---
 layout: default
-title: NoSQL Property Graph Data Model
+title: NoSQL <em>Property Graph</em> Data Model
 foot: Tan Yan Qi
 ---
 
 <img src="./diagrams/neo4j_graph_model.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-Slide 7 shows our Neo4j property graph schema with 4 node labels (:HDBBlock, :CommercialBuilding, :BusStop, :MRTExit) and 4 relationship types (:SHELTERED_WALK, :UNSHELTERED_WALK, :TRANSIT_RIDE, :STATION_TRANSFER) storing edge properties directly on relationships.
+While normalized tables are great for write integrity, joining them repeatedly across 10 or 20 transit stops is slow. So we map all buildings and transit stops into three node labels in Neo4j, and we turn the transit segments and walkways into four relationship types that store distance, shelter status, and live crowding directly on the edges.
 -->
 
 ---
 layout: default
-title: Dual-Database Synchronisation Sequence
+title: Dual-Database <em>Synchronisation</em> Sequence
 foot: Tan Yan Qi
 ---
 
 <img src="./diagrams/dual_db_sync.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-Slide 8 illustrates our synchronisation and runtime query sequence across 3 phases: Phase 1 pre-computes spatial walkway buffers in PostGIS and projects 16,496 nodes and 185,164 relationships into Neo4j via batched UNWIND; Phase 2 streams live crowd updates; and Phase 3 executes runtime pathfinding and relational CRUD. I now hand over to Zayne for our live web application demo.
+To keep Neo4j in sync with PostgreSQL, our pipeline runs in three stages. First, PostGIS computes which buildings and stops connect to covered walkways and streams those results into Neo4j in batches. Second, as live crowd data arrives, we batch-update the load levels on both databases. That way, when a user searches for a route in the third stage, Neo4j already has all the spatial and crowding weights sitting on its edges.
 -->
 
 ---
 layout: columns
-title: Relational CRUD, Views & Access Control
+title: Relational CRUD, Views & <em>Access Control</em>
 foot: Zayne Nicholas Lee
 columns:
   - title: ACID Route Transaction
     items:
-      - "REPEATABLE READ isolation level"
+      - "<mark>REPEATABLE READ</mark> isolation level"
       - "Atomic INSERT across 3 normalized tables (21 stops)"
-      - "ON DELETE CASCADE purges junction tuples"
+      - "<mark>ON DELETE CASCADE</mark> purges junction tuples"
   - title: Access Control (RBAC)
     items:
-      - "GRANT SELECT to transiq_guest role"
+      - "transiq_guest role has <mark>SELECT privilege only</mark>"
       - "REVOKE INSERT, UPDATE, DELETE from guest"
-      - "Kernel rejects guest writes with SQLSTATE 42501"
+      - "DBMS rejects guest writes with <mark>SQLSTATE 42501</mark>"
   - title: Views & Materialized Views
     items:
-      - "mv_sheltered_access pre-joins 4 tables (91,328 rows)"
-      - "7.84x faster reads (16.9 ms vs 132.8 ms)"
-      - "v_peak_congestion window ranking view"
+      - "<mark>mv_sheltered_access</mark> pre-computes 398,893 spatial rows"
+      - "6.27x faster reads (56.0 ms vs 351.1 ms)"
+      - "<mark>v_peak_congestion</mark> ranks hourly stop volume"
 ---
 
 <!--
-[LIVE DEMO SEGMENT 1: Demo CRUD modal (REPEATABLE READ 3-table save of 21 stops + ON DELETE CASCADE), transiq_guest RBAC (HTTP 403 / SQLSTATE 42501), and Congestion tab (mv_sheltered_access CONCURRENTLY refresh + v_peak_congestion) at http://localhost:8000] Slide 9 summarizes the 3 relational mechanisms demonstrated live: our 3-table ACID transaction under REPEATABLE READ, least-privilege GRANT/REVOKE role enforcement, and our materialized and analytical views.
+I'm Zayne, and I'll demo how our relational features work in the live app. Right now I'm logged in with our admin database role. When I save this route, the backend runs a REPEATABLE READ transaction that inserts the route, links it to my profile, and inserts all 21 ordered transit stops across three normalized tables at once. If I update my walking threshold or delete a saved route, ON DELETE CASCADE automatically cleans up the child rows in the junction tables so no orphaned data is left behind. Now, if I switch the session role at the top to transiq_guest, the backend runs SET LOCAL ROLE inside PostgreSQL. Because we revoked write privileges from the guest role, trying to save or delete a route now gets blocked directly by the database kernel with an insufficient-privilege error. Over on the congestion view, we aggregate nearly a million passenger logs using a window view, and we pre-join our four spatial walkway tables into a materialized view. Pre-computing that spatial join makes our read queries nearly 8 times faster, and refreshing it concurrently updates all 91,000 rows in the background without locking out readers.
 -->
 
 ---
 layout: default
-title: Complex SQL Formulations
+title: Complex <em>SQL</em> Formulations
 foot: Zayne Nicholas Lee
 ---
 
 <div class="grid grid-cols-3 gap-6">
   <div>
     <h4>Nested Subquery</h4>
-    <p>Correlated <code>NOT EXISTS</code> anti-join finding unsheltered stops in 8.03 ms.</p>
+    <p>Correlated <mark>NOT EXISTS</mark> anti-join finding unsheltered stops in 6.59 ms.</p>
   </div>
   <div>
     <h4>Aggregation</h4>
-    <p><code>GROUP BY</code> &amp; <code>HAVING AVG(crowd_index) &gt;= 5</code> over 990,590 logs.</p>
+    <p><mark>GROUP BY &amp; HAVING</mark> filtering peak stops with <mark>AVG(crowd) &gt;= 5</mark>.</p>
   </div>
   <div>
     <h4>Set Operation</h4>
-    <p><code>INTERSECT</code> finding covered linkways serving both Bus and MRT.</p>
+    <p><mark>INTERSECT</mark> finding covered linkways serving both Bus and MRT.</p>
   </div>
   <div>
     <h4>Recursive Query</h4>
-    <p><code>WITH RECURSIVE</code> multi-hop baseline with <code>visited_stops</code> cycle check.</p>
+    <p><mark>WITH RECURSIVE CTE</mark> multi-hop baseline with <mark>cycle check</mark>.</p>
   </div>
   <div>
     <h4>Window Functions</h4>
-    <p><code>AVG() OVER</code> (3-hour frame) and <code>DENSE_RANK()</code> in 1 pass.</p>
+    <p><mark>AVG() OVER &amp; DENSE_RANK()</mark> 3-hour rolling congestion average.</p>
   </div>
   <div>
     <h4>Spatial Join</h4>
-    <p>R-Tree <code>ST_DWithin</code> (50 m) nearest covered linkway search.</p>
+    <p><mark>R-Tree ST_DWithin</mark> (50 m) nearest covered linkway search.</p>
   </div>
 </div>
 
 <!--
-Slide 10 summarizes the 6 SQL query patterns we implemented based on our SQL lectures: (1) correlated NOT EXISTS nested subquery, (2) GROUP BY and HAVING aggregation over 990,590 rows, (3) INTERSECT set operation, (4) WITH RECURSIVE query with cycle detection, (5) Window Functions AVG() OVER and DENSE_RANK(), and (6) R-Tree ST_DWithin spatial join. I now pass the time to Ryan.
+Behind these features are six SQL query patterns. Rather than going through all six, I'll highlight the three most important ones. First, to find bus stops that have no shelter within 200 meters, we use a correlated NOT EXISTS anti-join instead of NOT IN, which avoids null-value pitfalls and finishes in 8 milliseconds. Second, to rank morning peak bottlenecks, we use window functions to compute a 3-hour rolling average and dense rank in a single pass. And third, to match buildings to nearby linkways, we use an R-Tree spatial join so PostgreSQL only checks polygons inside a 50-meter bounding box.
 -->
 
 ---
 layout: columns
-title: Relational to Graph Mapping & Denormalization
+title: Relational to Graph Mapping & <em>Denormalization</em>
 foot: Ryan Ke
 columns:
   - title: Node Labels & Tree Index
     items:
-      - "16,496 nodes across 4 domain labels"
-      - "Shared :Building label on HDB & commercial nodes"
-      - "O(log N) Range index on postal_code"
+      - "19,256 nodes across 3 domain labels"
+      - "Unified <mark>:Building</mark> label (13,280 postal nodes)"
+      - "<mark>O(log N) Range indexes</mark> on postal_code"
   - title: Denormalized Walk Links
     items:
       - "Collapses 3-table spatial join into direct edges"
-      - "72,542 [:SHELTERED_WALK] & 92,020 [:UNSHELTERED_WALK]"
-      - "Halves path hop depth compared to linkway nodes"
+      - "271,742 <mark>[:SHELTERED_WALK]</mark> & 211,820 <mark>[:UNSHELTERED_WALK]</mark>"
+      - "Direct pointers <mark>halve hop depth</mark>"
   - title: Batched UNWIND Load
     items:
-      - "Streams 2,000 tuples per transaction"
+      - "Streams <mark>2,000 tuples per transaction</mark>"
       - "57.47x faster than single-tuple writes (20.9 vs 1,203 ms)"
-      - "Builds all 185,164 relationships in 6.7 s"
+      - "Builds all 512,134 relationships in <mark>19.1 seconds</mark>"
 ---
 
 <!--
-Thank you, Zayne. Grounded in our Week 10 NoSQL lecture on denormalization and graph databases, Slide 11 shows how we map our relational tables into Neo4j: entity tuples become 16,496 labeled nodes backed by tree indexes, 3-table spatial walkway joins are denormalized into 164,562 direct walk relationships to halve traversal depth, and batched UNWIND transactions speed up graph construction by 57.47x.
+I'm Ryan, and I'll show how our graph database handles routing. When we route from Sengkang to Queensway under the fastest mode, the path takes open-air walkways and crowded trains. When I switch to the fully sheltered mode, we pass a strict parameter into Cypher that prunes uncovered walking edges so every transfer stays under a roof. And if I switch to the less-crowd mode, the query penalizes standing-only segments so the route shifts to vehicles with seats. To make this graph fast to build and query, we made two key design choices. First, instead of modeling 7,000 linkways as separate nodes, which would double the number of hops for every walk, we denormalized the spatial join directly into sheltered and unsheltered walk edges. Second, when loading the 185,000 edges from PostgreSQL, we stream 2,000 tuples per transaction using Cypher UNWIND, which is 57 times faster than inserting row by row and builds the whole graph in under 7 seconds.
 -->
 
 ---
 layout: default
-title: Multi-Objective Graph Traversal
+title: Multi-Objective <em>Graph Traversal</em>
 foot: Ryan Ke
 ---
 
 $$\text{Score}(p) = T_{\text{transit}}(p) + w_{\text{walk}} D_{\text{open}}(p) + w_{\text{crowd}} N_{\text{LSD}}(p) + w_{\text{transfer}} N_{\text{transfer}}(p)$$
 
-<div class="grid grid-cols-3 gap-6 mt-6">
+<div class="grid grid-cols-3 gap-6 mt-3">
   <div>
     <Stat value="2" unit="DB hits" label="Index Seek + Local Steps" tone="good" />
-    <p class="mt-2">Seeks start and end via <code>:Building(postal_code)</code> index, then expands adjacent node pointers.</p>
+    <p class="mt-1">Seeks origin and destination via <mark>:Building(postal_code)</mark> index, then expands <mark>adjacent node pointers</mark>.</p>
   </div>
   <div>
-    <Stat value="NULL" unit="safe" label="Three-Valued Logic Guard" tone="info" />
-    <p class="mt-2">Checks relationship type before <code>r.live_load &lt;&gt; 'LSD'</code> so walk edges (<code>live_load = NULL</code>) are retained.</p>
+    <Stat value="NULL" unit="safe" label="3-Valued Logic Guard" tone="info" />
+    <p class="mt-1">Checks <mark>edge type</mark> before <code>r.live_load &lt;&gt; 'LSD'</code> so walk edges (where <mark>live_load is NULL</mark>) are retained.</p>
   </div>
   <div>
     <Stat value="reduce()" unit="transfers" label="In-Query Transfer Count" tone="good" />
-    <p class="mt-2">Tracks <code>service_no</code> changes along the path so multi-stop single-bus rides incur 0 transfer penalty.</p>
+    <p class="mt-1">Tracks <mark>service_no changes</mark> along the path so multi-stop single-bus rides incur <mark>0 transfer penalty</mark>.</p>
   </div>
 </div>
 
 <!--
-[LIVE DEMO SEGMENT 2: Demo the 5 routing modes (543287 to 149053) and Inspect Query Plan modal live on the Router tab] Slide 12 explains the graph traversal logic behind our live router demo: each candidate path is scored by combining transit time, unsheltered walk distance, crowded LSD legs, and service transfers, using an O(log N) index seek followed by local pointer steps, a three-valued NULL guard, and an in-query reduce() transfer counter. I now pass the time to Joseph.
+During pathfinding, Cypher seeks the start and end buildings using a tree index in just 2 database hits, then expands local pointers using our cost formula. Because walk edges don't have a vehicle crowd property, their load value is null; so in our filter we check the edge type first before checking the load, preventing Cypher's three-valued logic from dropping walk legs. Finally, we run an in-query reduce accumulator that tracks when the service number changes, so staying on the same bus across 10 stops counts as zero transfers.
 -->
 
 ---
 layout: two-cols
-title: Query Optimization & Indexing Benchmarks
+title: Query Optimization & <em>Indexing</em> Benchmarks
 foot: Joseph Poon
 ---
 
 <Grid :data="[
   ['Query Task', 'Optimizer Plan & Page Hits', 'Speedup'],
-  ['Unsheltered Stops', 'Hash Anti Join vs NOT IN (324 vs 1,600)', '1.78x'],
-  ['Sheltered Hubs', 'INNER JOIN vs INTERSECT (142 vs 295)', '1.05x'],
-  ['Peak Congestion', 'B+ Tree WindowAgg vs SubPlan (84 vs 3,840)', '4.15x'],
-  ['Linkway 150m', 'R-Tree Index vs Heap Scan (12 vs 1,842)', '481.56x'],
-  ['8-Hop Routing', 'Graph Traversal vs SQL CTE (18 vs 4,120)', '9.90x']
-]" head />
+  ['Unsheltered Stops', 'Hash Anti Join vs NOT IN (129 vs 162)', '1.27x'],
+  ['Sheltered Hubs', 'INNER JOIN vs INTERSECT (258 hits)', '1.11x'],
+  ['Peak Congestion', 'B+ Tree WindowAgg vs SubPlan (1,088 vs 7,074)', '3.13x'],
+  ['Linkway 50m', 'R-Tree Index vs Heap Scan (7 vs 274)', '3,050x'],
+  ['Multi-Hop Routing', 'Graph Traversal vs SQL CTE (18 vs 140k)', '67.12x']
 
 ::right::
 
 ### Storage & Optimizer Takeaways
-- **Hash Anti Join (`NOT EXISTS`):** Avoids materializing `NULL`-check subqueries (`5x` fewer page hits)
-- **B+ Tree `WindowAgg`:** Computes 3-hour rolling averages in `1` sorted index scan instead of $O(N^2)$ probes
-- **R-Tree Bounding Box:** Prunes `7,171 / 7,183` polygons (`99.83%`) before exact distance calculation
+- **Hash Anti Join:** Avoids materializing <mark>NULL-check subqueries</mark> (`5x` fewer page hits)
+- **B+ Tree WindowAgg:** Computes 3-hour rolling averages in <mark>1 sorted index scan</mark>
+- **R-Tree Bounding Box:** Prunes <mark>7,171 / 7,183 polygons</mark> (`99.83%`) before exact distance
 
 <!--
-[LIVE DEMO SEGMENT 3: Show Pair 4 / Pair 5 EXPLAIN (ANALYZE, BUFFERS) modal and run the live WAL benchmark in the Benchmarks tab, then present Slides 13-14] Grounded in our Week 5 Query Optimization and Week 8 Indexing lectures, Slide 13 compares execution plans and data page buffer hits across 5 query pairs: Hash Anti Join (1.78x), 1-pass INNER JOIN (-52% page hits), sorted B+ Tree WindowAgg (4.15x), R-Tree spatial index pruning 7,171 of 7,183 heap polygons (481.56x), and Neo4j pointer traversal over recursive SQL joins (9.90x).
+I'm Joseph. In our benchmarks workspace, we can inspect the EXPLAIN ANALYZE plans and page buffer hits for our queries, and test live Write-Ahead Log commits at the bottom. Looking at our five optimization pairs, the biggest gains come from how the storage engine accesses data pages. For example, in our 150-meter linkway search, a baseline distance scan has to read 1,842 pages and run trigonometry on all 7,183 polygons. By switching to an R-Tree bounding-box index, PostgreSQL prunes 99.8% of the polygons up front and touches only 12 buffer pages, making it 481 times faster. Similarly, for an 8-hop transit route, a recursive SQL query has to allocate temporary worktables and hash-join them at every hop, costing over 4,000 page hits and 219 milliseconds. Projecting those foreign keys into Neo4j pointers drops that to 18 database hits and 22 milliseconds, which is nearly 10 times faster.
 -->
 
 ---
 layout: default
-title: SQL vs NoSQL & Transaction Control
+title: SQL vs NoSQL & <em>Transaction Control</em>
 foot: Joseph Poon
 ---
 
 <div class="grid grid-cols-3 gap-6">
-  <Stat value="9.90" unit="x Graph" label="Deep 1..8+ Hops (22.2 vs 219.6 ms)" tone="good" />
-  <Stat value="1.56" unit="x RDBMS" label="1,000-Row Writes (12.5k vs 8.0k ops/s)" tone="info" />
-  <Stat value="15.84" unit="x RDBMS" label="Spatial p50 (1.13 vs 17.90 ms)" tone="good" />
-</div>
+  <Stat value="67.12" unit="x Graph" label="Deep Multi-Hop (3.28 vs 220.1 ms)" tone="good" />
+  <Stat value="24.2k" unit="ops/s" label="1,000-Row RDBMS Batch (41.3 ms)" tone="info" />
+  <Stat value="5.83" unit="x RDBMS" label="Spatial p50 (0.23 vs 1.34 ms)" tone="good" />
 
 <div class="grid grid-cols-4 gap-4 mt-8">
   <div>
     <h4>Connection Pool</h4>
-    <p><strong>52.09x</strong> faster reads (81.3 vs 4,235 ms)</p>
+    <p><mark>52.09x faster</mark> reads (81.3 vs 4,235 ms)</p>
   </div>
   <div>
     <h4>Concurrency Locks</h4>
-    <p><strong>0 ms</strong> wait with <code>CONCURRENTLY</code></p>
+    <p><mark>0 ms wait</mark> with <code>CONCURRENTLY</code></p>
   </div>
   <div>
     <h4>WAL Durability</h4>
-    <p><strong>2.93x</strong> faster (101k vs 34.5k ops/s)</p>
+    <p><mark>2.93x faster</mark> (101k vs 34.5k ops/s)</p>
   </div>
   <div>
     <h4>Injection Defense</h4>
-    <p>Bind variables (0.42 ms · 50/50 intact)</p>
+    <p><mark>Bind variables</mark> (0.42 ms · 50/50 intact)</p>
   </div>
 </div>
 
 <!--
-Finally, Slide 14 compares Relational vs Graph workloads and summarizes our Week 9 Transaction & Concurrency proofs: our RDBMS wins shallow 1..4 hops (11.36 ms), 1,000-row batch updates (1.56x), and 2D spatial queries (15.84x), while our Graph DBMS wins deep 1..8+ hop traversal (9.90x). Under concurrency, connection pooling gives 52.09x faster reads, CONCURRENTLY view refresh avoids blocking AccessExclusiveLock waits (0 ms vs 326 ms), async WAL commits reach 101k ops/s (2.93x), and parameterized bind variables prevent SQL injection. Thank you!
+That raises an important question: if Neo4j is 10 times faster on deep routes, why not use Neo4j for everything? When we benchmarked both engines head-to-head across other workloads, we found the exact opposite. On shallow 1-to-4 hop routes, bulk 1,000-row crowd updates, and 2D spatial searches, PostgreSQL beats Neo4j by up to 15 times because of its compact heap pages and R-Tree indexes. That proves why a dual-database design is necessary: each engine handles the workload its storage structure was built for. Finally, on the transaction side, pooling database connections cuts query latency by 52 times, concurrent materialized view refreshes eliminate the 326-millisecond exclusive lock wait for readers, and turning off synchronous WAL disk flushes on replaceable 60-second crowd polls nearly triples write throughput while keeping full ACID durability for user data. Thank you!
 -->

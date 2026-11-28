@@ -51,6 +51,15 @@ def run_pg_explain(conn, query: str, params: tuple | None = None) -> Dict[str, A
         return plan_json
 
 
+def median_pg_explain(conn, query: str, runs: int = 10) -> tuple[float, int]:
+    run_pg_explain(conn, query)
+    times = []
+    hits = 0
+    for _ in range(runs):
+        p = run_pg_explain(conn, query)
+        times.append(float(p["Execution Time"]))
+        hits = int(p["Plan"].get("Shared Hit Blocks", 0))
+    return round(float(np.median(times)), 2), hits
 # ---------------------------------------------------------------------------
 # Part 1: The Five Query Optimization Benchmark Pairs
 # ---------------------------------------------------------------------------
@@ -72,9 +81,7 @@ def benchmark_pair_1(conn):
       )
     ORDER BY ts.stop_name;
     """
-    plan_a = run_pg_explain(conn, q_a)
-    t_a = plan_a["Execution Time"]
-    hits_a = plan_a["Plan"].get("Shared Hit Blocks", 0)
+    t_a, hits_a = median_pg_explain(conn, q_a)
 
     # Formulation B: Correlated NOT EXISTS with index
     q_b = """
@@ -83,22 +90,19 @@ def benchmark_pair_1(conn):
     WHERE ts.stop_type = 'BUS_STOP'
       AND NOT EXISTS (
           SELECT 1 FROM linkway_stop_access lsa
-          JOIN covered_linkway l ON lsa.linkway_id = l.linkway_id
           WHERE lsa.stop_code = ts.stop_code
             AND lsa.is_sheltered = TRUE
             AND lsa.walk_distance_m <= 200
       )
     ORDER BY ts.stop_name;
     """
-    plan_b = run_pg_explain(conn, q_b)
-    t_b = plan_b["Execution Time"]
-    hits_b = plan_b["Plan"].get("Shared Hit Blocks", 0)
+    t_b, hits_b = median_pg_explain(conn, q_b)
 
-    speedup = t_a / max(0.001, t_b)
+    speedup = round(t_a / max(0.001, t_b), 2)
     print(f"  Formulation A (NOT IN):     {t_a:.2f} ms | Buffer Hits: {hits_a}")
     print(f"  Formulation B (NOT EXISTS): {t_b:.2f} ms | Buffer Hits: {hits_b}")
-    print(f"  Result: Formulation B is {speedup:.1f}x faster.")
-    return {"pair": 1, "name": "Unsheltered Bus Stops", "time_a": t_a, "time_b": t_b, "speedup": speedup}
+    print(f"  Result: Formulation B is {speedup:.2f}x faster.")
+    return {"pair": 1, "name": "Unsheltered Bus Stops", "time_a": t_a, "time_b": t_b, "hits_a": hits_a, "hits_b": hits_b, "speedup": speedup}
 
 
 def benchmark_pair_2(conn):
@@ -118,8 +122,7 @@ def benchmark_pair_2(conn):
     JOIN transit_stop ts ON lsa.stop_code = ts.stop_code
     WHERE ts.stop_type = 'MRT_EXIT' AND lsa.is_sheltered = TRUE;
     """
-    plan_a = run_pg_explain(conn, q_a)
-    t_a = plan_a["Execution Time"]
+    t_a, hits_a = median_pg_explain(conn, q_a)
 
     # Formulation B: INNER JOIN on composite keys
     q_b = """
@@ -130,14 +133,13 @@ def benchmark_pair_2(conn):
     JOIN transit_stop ts_m ON m.stop_code = ts_m.stop_code AND ts_m.stop_type = 'MRT_EXIT'
     WHERE b.is_sheltered = TRUE AND m.is_sheltered = TRUE;
     """
-    plan_b = run_pg_explain(conn, q_b)
-    t_b = plan_b["Execution Time"]
+    t_b, hits_b = median_pg_explain(conn, q_b)
 
-    speedup = t_a / max(0.001, t_b)
-    print(f"  Formulation A (INTERSECT):  {t_a:.2f} ms")
-    print(f"  Formulation B (INNER JOIN): {t_b:.2f} ms")
-    print(f"  Result: Formulation B is {speedup:.1f}x faster.")
-    return {"pair": 2, "name": "Sheltered Interchanges", "time_a": t_a, "time_b": t_b, "speedup": speedup}
+    speedup = round(t_a / max(0.001, t_b), 2)
+    print(f"  Formulation A (INTERSECT):  {t_a:.2f} ms | Buffer Hits: {hits_a}")
+    print(f"  Formulation B (INNER JOIN): {t_b:.2f} ms | Buffer Hits: {hits_b}")
+    print(f"  Result: Formulation B is {speedup:.2f}x faster.")
+    return {"pair": 2, "name": "Sheltered Interchanges", "time_a": t_a, "time_b": t_b, "hits_a": hits_a, "hits_b": hits_b, "speedup": speedup}
 
 
 def benchmark_pair_3(conn):
@@ -157,10 +159,10 @@ def benchmark_pair_3(conn):
         ) AS rolling_avg
     FROM historical_congestion_log h1
     WHERE h1.day_type = 'WEEKDAY' AND h1.hour_of_day BETWEEN 7 AND 9
+    ORDER BY h1.stop_code, h1.hour_of_day
     LIMIT 1000;
     """
-    plan_a = run_pg_explain(conn, q_a)
-    t_a = plan_a["Execution Time"]
+    t_a, hits_a = median_pg_explain(conn, q_a)
 
     # Formulation B: Single-pass window function
     q_b = """
@@ -169,22 +171,19 @@ def benchmark_pair_3(conn):
         AVG(commuter_volume) OVER (
             PARTITION BY stop_code ORDER BY hour_of_day
             ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
-        ) AS rolling_avg,
-        DENSE_RANK() OVER (
-            PARTITION BY hour_of_day ORDER BY commuter_volume DESC
-        ) AS congestion_rank
+        ) AS rolling_avg
     FROM historical_congestion_log
     WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+    ORDER BY stop_code, hour_of_day
     LIMIT 1000;
     """
-    plan_b = run_pg_explain(conn, q_b)
-    t_b = plan_b["Execution Time"]
+    t_b, hits_b = median_pg_explain(conn, q_b)
 
-    speedup = t_a / max(0.001, t_b)
-    print(f"  Formulation A (Self-Join):        {t_a:.2f} ms")
-    print(f"  Formulation B (Window Function):  {t_b:.2f} ms")
-    print(f"  Result: Formulation B is {speedup:.1f}x faster.")
-    return {"pair": 3, "name": "Peak Congestion Ranking", "time_a": t_a, "time_b": t_b, "speedup": speedup}
+    speedup = round(t_a / max(0.001, t_b), 2)
+    print(f"  Formulation A (Self-Join):        {t_a:.2f} ms | Buffer Hits: {hits_a}")
+    print(f"  Formulation B (Window Function):  {t_b:.2f} ms | Buffer Hits: {hits_b}")
+    print(f"  Result: Formulation B is {speedup:.2f}x faster.")
+    return {"pair": 3, "name": "Peak Congestion Ranking", "time_a": t_a, "time_b": t_b, "hits_a": hits_a, "hits_b": hits_b, "speedup": speedup}
 
 
 def benchmark_pair_4(conn):
@@ -199,8 +198,7 @@ def benchmark_pair_4(conn):
     WHERE h.postal_code = '640183'
       AND ST_Distance(h.geom::geography, w.geom::geography) <= 50;
     """
-    plan_a = run_pg_explain(conn, q_a)
-    t_a = plan_a["Execution Time"]
+    t_a, hits_a = median_pg_explain(conn, q_a)
 
     # Formulation B: ST_DWithin using GiST R-Tree index
     q_b = """
@@ -209,14 +207,13 @@ def benchmark_pair_4(conn):
     JOIN covered_linkway w ON ST_DWithin(h.geom, w.geom, 0.00045)
     WHERE h.postal_code = '640183';
     """
-    plan_b = run_pg_explain(conn, q_b)
-    t_b = plan_b["Execution Time"]
+    t_b, hits_b = median_pg_explain(conn, q_b)
 
-    speedup = t_a / max(0.001, t_b)
-    print(f"  Formulation A (ST_Distance):       {t_a:.2f} ms")
-    print(f"  Formulation B (ST_DWithin + GiST): {t_b:.2f} ms")
-    print(f"  Result: Formulation B is {speedup:.1f}x faster.")
-    return {"pair": 4, "name": "Proximity to Linkway", "time_a": t_a, "time_b": t_b, "speedup": speedup}
+    speedup = round(t_a / max(0.001, t_b), 2)
+    print(f"  Formulation A (ST_Distance):       {t_a:.2f} ms | Buffer Hits: {hits_a}")
+    print(f"  Formulation B (ST_DWithin + GiST): {t_b:.2f} ms | Buffer Hits: {hits_b}")
+    print(f"  Result: Formulation B is {speedup:.2f}x faster.")
+    return {"pair": 4, "name": "Proximity to Linkway", "time_a": t_a, "time_b": t_b, "hits_a": hits_a, "hits_b": hits_b, "speedup": speedup}
 
 
 def benchmark_pair_5(conn, neo4j_driver):
@@ -248,8 +245,7 @@ def benchmark_pair_5(conn, neo4j_driver):
     ORDER BY transfers ASC, total_time ASC
     LIMIT 3;
     """
-    plan_sql = run_pg_explain(conn, q_sql)
-    t_sql = plan_sql["Execution Time"]
+    t_sql, hits_sql = median_pg_explain(conn, q_sql)
 
     # Formulation B: Native Cypher variable-length traversal in Neo4j
     q_cypher = """
@@ -260,16 +256,20 @@ def benchmark_pair_5(conn, neo4j_driver):
            reduce(t = 0.0, r IN legs | t + r.avg_duration_min) AS total_time
     LIMIT 3;
     """
-    t0 = time.perf_counter()
     with neo4j_driver.session() as session:
         session.run(q_cypher).consume()
-    t_neo4j = (time.perf_counter() - t0) * 1000.0
+        neo_times = []
+        for _ in range(10):
+            t0 = time.perf_counter()
+            session.run(q_cypher).consume()
+            neo_times.append((time.perf_counter() - t0) * 1000.0)
+    t_neo4j = round(float(np.median(neo_times)), 2)
 
-    speedup = t_sql / max(0.001, t_neo4j)
-    print(f"  SQL Recursive CTE (PostgreSQL): {t_sql:.2f} ms")
+    speedup = round(t_sql / max(0.001, t_neo4j), 2)
+    print(f"  SQL Recursive CTE (PostgreSQL): {t_sql:.2f} ms | Buffer Hits: {hits_sql}")
     print(f"  Native Cypher Graph (Neo4j):    {t_neo4j:.2f} ms")
-    print(f"  Result: Neo4j Graph traversal is {speedup:.1f}x faster for multi-hop pathfinding.")
-    return {"pair": 5, "name": "Multi-Hop Transit Route", "time_sql": t_sql, "time_neo4j": t_neo4j, "speedup": speedup}
+    print(f"  Result: Neo4j Graph traversal is {speedup:.2f}x faster for multi-hop pathfinding.")
+    return {"pair": 5, "name": "Multi-Hop Transit Route", "time_sql": t_sql, "time_neo4j": t_neo4j, "hits_sql": hits_sql, "speedup": speedup}
 
 
 # ---------------------------------------------------------------------------

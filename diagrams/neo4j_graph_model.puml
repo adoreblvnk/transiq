@@ -24,53 +24,35 @@ skinparam arrow {
   FontName Helvetica
 }
 
-class "(:HDBBlock)" as HDB <<Node Label>> {
+class "(:Building)" as Bldg {
   + postal_code : String {UNIQUE}
+  + name : String
   + block_no : String
   + street_name : String
   + town : String
-  + lat : Float
-  + lon : Float
+  + lat, lon : Float
   + location : Point
 }
 
-class "(:BusStop)" as Bus <<Node Label>> {
+class "(:BusStop)" as Bus {
   + code : String {UNIQUE}
   + name : String {INDEX}
-  + lat : Float
-  + lon : Float
+  + lat, lon : Float
   + location : Point
 }
 
-class "(:CommercialBuilding)" as Comm <<Node Label>> {
-  + postal_code : String {UNIQUE}
-  + name : String
-  + lat : Float
-  + lon : Float
-  + location : Point
-}
-
-class "(:MRTExit)" as MRT <<Node Label>> {
+class "(:MRTExit)" as MRT {
   + id : String {UNIQUE}
   + name : String
   + station_code : String {INDEX}
-  + lat : Float
-  + lon : Float
+  + lat, lon : Float
   + location : Point
 }
 
-HDB "0..*" <-right-> "0..*" Bus : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered,\nbarrier_free}"
-HDB "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
-
-Comm "0..*" <-right-> "0..*" MRT : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered,\nbarrier_free}"
-Bus "0..*" <-down-> "0..*" Comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
-
-Bus "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]\n{distance_m, is_covered}"
+Bldg "0..*" <-right-> "0..*" Bus : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered, barrier_free}"
+Bldg "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+Bus "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]"
 
 Bus "1..*" --> "1..*" Bus : "[:TRANSIT_RIDE]\n{service, avg_duration_min,\ndistance_km, live_load}"
-
-MRT "1..*" --> "1..*" MRT : "[:TRANSIT_RIDE]\n{service, avg_duration_min, live_load}\n[:STATION_TRANSFER]\n{walking_time_min, is_sheltered}"
-
-HDB -[hidden]down-> Comm
-
+MRT "1..*" --> "1..*" MRT : "[:TRANSIT_RIDE]\n[:STATION_TRANSFER]\n{walking_time_min, is_sheltered}"
 @enduml

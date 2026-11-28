@@ -18,26 +18,25 @@ skinparam sequence {
 }
 
 actor "Commuter" as user
-participant "FastAPI\nBackend" as api
-database "PostgreSQL 16\n+ PostGIS" as pg
-participant "Graph Sync\nPipeline" as sync
-database "Neo4j 5\nGraph DB" as neo
+participant "FastAPI" as api
+database "PostgreSQL\n+ PostGIS" as pg
+participant "Sync Worker" as sync
+database "Neo4j" as neo
 
-== Phase 1: Spatial Pre-Computation & Graph Projection ==
-sync -> pg : 1. Query 12 BCNF tables & PostGIS\n(ST_DWithin <= 450m, mv_sheltered_access)
-pg --> sync : Return 4,768 HDBs, 11,209 BusStops,\n445 MRTExits, 7,183 Linkways, 19,894 Segments
-sync -> neo : 2. Create uniqueness constraints & indexes
-sync -> neo : 3. Batched Cypher UNWIND (2,000 rows/tx):\nProject 185,164 Walk & Transit Relationships
+== Graph Projection ==
+sync -> pg : SELECT tables & ST_DWithin joins
+pg --> sync : Buildings, stops, linkways, segments
+sync -> neo : CREATE constraints & indexes
+sync -> neo : UNWIND nodes & relationships
 
-== Phase 2: Live Crowd Telemetry & Durability Control ==
-api -> pg : 4. Batch UPDATE live_crowd_snapshot\n(unnest array, synchronous_commit = ON / OFF)
-api -> neo : 5. Batched UNWIND update on\n[:TRANSIT_RIDE {live_load}]
+== Live Crowd Sync ==
+api -> pg : UPDATE live_crowd_snapshot
+api -> neo : UNWIND live_load
 
-== Phase 3: Runtime Multi-Objective Query Processing ==
-user -> api : 6. Search route\n(origin, dest, mode)
-api -> neo : 7. Cypher Traversal (1..8 to 45 hops)\nScore unsheltered_m, lsd_leg_count, transfers
-neo --> api : Return optimal path (22.18 ms, 18 DB hits)
-api -> pg : 8. Save route & query congestion\n(ACID transaction)
-api --> user : 9. Return road-aligned itinerary & metrics
-
+== Route Search & CRUD ==
+user -> api : Search route
+api -> neo : Cypher path traversal
+neo --> api : Scored itinerary
+api -> pg : INSERT saved_route
+api --> user : Route & metrics
 @enduml
