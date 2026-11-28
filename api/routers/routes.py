@@ -46,6 +46,7 @@ class RouteOption(BaseModel):
     itinerary_nodes: List[str]
     steps: List[ItineraryStep]
     coordinates: List[List[float]]  # [[lat, lon], ...]
+    stop_codes: List[str] = []
 
 
 @router.get("/geocode")
@@ -72,7 +73,7 @@ def get_onemap_status():
 def ensure_postal_in_graph(session, postal_code: str) -> bool:
     """Ensure a postal code exists as an indexed node in Neo4j connected to transit."""
     clean_p = postal_code.strip()
-    exists = session.run("MATCH (n {postal_code: $p}) RETURN n.postal_code LIMIT 1", p=clean_p).single()
+    exists = session.run("MATCH (n:Building {postal_code: $p}) RETURN n.postal_code LIMIT 1", p=clean_p).single()
     if exists:
         return True
 
@@ -106,7 +107,7 @@ def ensure_postal_in_graph(session, postal_code: str) -> bool:
     session.run(
         """
         MERGE (n:HDBBlock {postal_code: $postal})
-        SET n.name = $name, n.lat = $lat, n.lon = $lon,
+        SET n:Building, n.name = $name, n.lat = $lat, n.lon = $lon,
             n.location = point({latitude: $lat, longitude: $lon})
         WITH n
         MATCH (s) WHERE (s:BusStop OR s:MRTExit) AND (EXISTS { MATCH (s)-[:TRANSIT_RIDE]-() } OR s:MRTExit)
@@ -331,7 +332,7 @@ def search_transit_routes(req: RouteSearchRequest):
         postal = req.origin_postal.strip()
         with get_neo4j_session() as session:
             ensure_postal_in_graph(session, postal)
-            n_res = session.run("MATCH (n {postal_code: $p}) RETURN coalesce(n.name, n.postal_code) AS name, n.lat AS lat, n.lon AS lon LIMIT 1", p=postal).single()
+            n_res = session.run("MATCH (n:Building {postal_code: $p}) RETURN coalesce(n.name, n.postal_code) AS name, n.lat AS lat, n.lon AS lon LIMIT 1", p=postal).single()
             loc_name = n_res["name"] if n_res and n_res["name"] else f"Location {postal}"
             coords = [[float(n_res["lat"]), float(n_res["lon"])]] if n_res and n_res["lat"] is not None else []
 
@@ -397,8 +398,8 @@ def search_transit_routes(req: RouteSearchRequest):
 
     # Query 1: Local Multi-Modal Transit (up to 4 hops)
     cypher_local = """
-    MATCH (start {postal_code: $origin_postal})
-    MATCH (dest {postal_code: $dest_postal})
+    MATCH (start:Building {postal_code: $origin_postal})
+    MATCH (dest:Building {postal_code: $dest_postal})
 
     MATCH (start)-[w1:SHELTERED_WALK|UNSHELTERED_WALK]->(s1)
     WHERE (s1:BusStop OR s1:MRTExit) AND w1.distance_m <= 450.0
@@ -420,7 +421,7 @@ def search_transit_routes(req: RouteSearchRequest):
           CASE WHEN type(w2) = 'UNSHELTERED_WALK' THEN w2.distance_m ELSE 0.0 END) AS unsheltered_m,
          (CASE WHEN type(w1) = 'SHELTERED_WALK' THEN w1.distance_m ELSE 0.0 END +
           CASE WHEN type(w2) = 'SHELTERED_WALK' THEN w2.distance_m ELSE 0.0 END) AS sheltered_m,
-         CASE WHEN size(transit_legs) > 0 THEN size(transit_legs) - 1 ELSE 0 END AS transfer_count,
+         reduce(acc = {cnt: 0, prev: ''}, r IN transit_legs | CASE WHEN acc.prev = '' THEN {cnt: 0, prev: coalesce(r.service, '')} WHEN acc.prev = coalesce(r.service, '') THEN acc ELSE {cnt: acc.cnt + 1, prev: coalesce(r.service, '')} END).cnt AS transfer_count,
          size([r IN transit_legs WHERE r.live_load = 'LSD']) AS lsd_leg_count,
          nodes(tp) AS tp_nodes,
          relationships(tp) AS tp_rels
@@ -445,8 +446,8 @@ def search_transit_routes(req: RouteSearchRequest):
     # Query 2: Long-distance Transit via ShortestPath on Transit Graph
     # Query 2: Multi-Modal Transit ShortestPath Traversal (up to 45 hops)
     cypher_long = """
-    MATCH (start {postal_code: $origin_postal})
-    MATCH (dest {postal_code: $dest_postal})
+    MATCH (start:Building {postal_code: $origin_postal})
+    MATCH (dest:Building {postal_code: $dest_postal})
 
     MATCH p = shortestPath((start)-[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
     WHERE ($strict_mode = false OR (
@@ -464,7 +465,7 @@ def search_transit_routes(req: RouteSearchRequest):
            reduce(s = 0.0, r IN sheltered_walks | s + coalesce(r.distance_m, 50.0))) / 75.0) AS base_travel_time,
          reduce(u = 0.0, r IN unsheltered_walks | u + coalesce(r.distance_m, 50.0)) AS unsheltered_m,
          reduce(s = 0.0, r IN sheltered_walks | s + coalesce(r.distance_m, 50.0)) AS sheltered_m,
-         CASE WHEN size(transit_legs) > 0 THEN size(transit_legs) - 1 ELSE 0 END AS transfer_count,
+         reduce(acc = {cnt: 0, prev: ''}, r IN transit_legs | CASE WHEN acc.prev = '' THEN {cnt: 0, prev: coalesce(r.service, '')} WHEN acc.prev = coalesce(r.service, '') THEN acc ELSE {cnt: acc.cnt + 1, prev: coalesce(r.service, '')} END).cnt AS transfer_count,
          size([r IN transit_legs WHERE r.live_load = 'LSD']) AS lsd_leg_count
 
     RETURN
@@ -486,14 +487,20 @@ def search_transit_routes(req: RouteSearchRequest):
 
     # Query 3: High-Speed Rail Trunk with First/Last Mile Feeder Integration
     cypher_rail = """
-    MATCH (start {postal_code: $origin_postal})
-    MATCH (dest {postal_code: $dest_postal})
+    MATCH (start:Building {postal_code: $origin_postal})
+    MATCH (dest:Building {postal_code: $dest_postal})
 
-    MATCH (m1:MRTExit)
-    WITH start, dest, m1 ORDER BY point.distance(start.location, m1.location) ASC LIMIT 3
+    CALL {
+        WITH start
+        MATCH (m1:MRTExit)
+        RETURN m1 ORDER BY point.distance(start.location, m1.location) ASC LIMIT 3
+    }
 
-    MATCH (m2:MRTExit)
-    WITH start, dest, m1, m2 ORDER BY point.distance(dest.location, m2.location) ASC LIMIT 3
+    CALL {
+        WITH dest
+        MATCH (m2:MRTExit)
+        RETURN m2 ORDER BY point.distance(dest.location, m2.location) ASC LIMIT 3
+    }
 
     MATCH p_first = shortestPath((start)-[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE*..8]->(m1))
     MATCH p_mrt = shortestPath((m1)-[:TRANSIT_RIDE|STATION_TRANSFER*..45]->(m2))
@@ -519,9 +526,7 @@ def search_transit_routes(req: RouteSearchRequest):
            reduce(s = 0.0, r IN sheltered_walks | s + coalesce(r.distance_m, 50.0))) / 75.0) AS base_travel_time,
          reduce(u = 0.0, r IN unsheltered_walks | u + coalesce(r.distance_m, 50.0)) AS unsheltered_m,
          reduce(s = 0.0, r IN sheltered_walks | s + coalesce(r.distance_m, 50.0)) AS sheltered_m,
-        size([r IN all_rels WHERE type(r) = 'STATION_TRANSFER']) +
-        (CASE WHEN size([r IN relationships(p_first) WHERE type(r) = 'TRANSIT_RIDE']) > 0 THEN 1 ELSE 0 END) +
-        (CASE WHEN size([r IN relationships(p_last) WHERE type(r) = 'TRANSIT_RIDE']) > 0 THEN 1 ELSE 0 END) AS transfer_count,
+        reduce(acc = {cnt: 0, prev: ''}, r IN transit_legs | CASE WHEN acc.prev = '' THEN {cnt: 0, prev: coalesce(r.service, '')} WHEN acc.prev = coalesce(r.service, '') THEN acc ELSE {cnt: acc.cnt + 1, prev: coalesce(r.service, '')} END).cnt AS transfer_count,
         size([r IN transit_legs WHERE r.live_load = 'LSD']) AS lsd_leg_count
 
     RETURN
@@ -549,8 +554,8 @@ def search_transit_routes(req: RouteSearchRequest):
         # Spatial gate: check direct distance between origin and destination
         dist_res = session.run(
             """
-            MATCH (start {postal_code: $origin_postal})
-            MATCH (dest {postal_code: $dest_postal})
+            MATCH (start:Building {postal_code: $origin_postal})
+            MATCH (dest:Building {postal_code: $dest_postal})
             RETURN point.distance(start.location, dest.location) AS dist_m
             LIMIT 1
             """,
@@ -688,7 +693,8 @@ def search_transit_routes(req: RouteSearchRequest):
                 "lsd_leg_count": lsd_cnt,
                 "itinerary_nodes": [str(x) for x in c["itinerary"]],
                 "steps": collapsed,
-                "coordinates": rich_coords
+                "coordinates": rich_coords,
+                "stop_codes": [str(n.get("code") or n.get("id")) for n in node_objs if (n.get("code") or n.get("id"))]
             })
 
         # Sort candidates strictly by rescore ascending
@@ -713,7 +719,8 @@ def search_transit_routes(req: RouteSearchRequest):
                 lsd_leg_count=r["lsd_leg_count"],
                 itinerary_nodes=r["itinerary_nodes"],
                 steps=r["steps"],
-                coordinates=r["coordinates"]
+                coordinates=r["coordinates"],
+                stop_codes=r.get("stop_codes", [])
             )
             for idx, r in enumerate(records, 1)
         ]

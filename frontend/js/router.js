@@ -295,3 +295,193 @@ async function handleInputKey(e, type) {
     });
   }
 }
+
+/* ==========================================================================
+   RELATIONAL CRUD & RBAC CONTROLLERS (PROFILES & SAVED ROUTES)
+   ========================================================================== */
+
+function toggleDbRole() {
+  AppState.dbRole = (AppState.dbRole === 'admin') ? 'guest' : 'admin';
+  const lbl = document.getElementById('label-db-role');
+  const btn = document.getElementById('btn-role-toggle');
+  if (AppState.dbRole === 'guest') {
+    if (lbl) lbl.textContent = 'DB Role: transiq_guest (SELECT Only)';
+    if (btn) btn.style.borderColor = 'var(--signal)';
+    showToast('Switched PostgreSQL session role to transiq_guest (Read-Only). Write operations will be rejected by PostgreSQL RBAC.');
+  } else {
+    if (lbl) lbl.textContent = 'DB Role: transiq_admin (R/W)';
+    if (btn) btn.style.borderColor = '';
+    showToast('Switched PostgreSQL session role to transiq_admin (Full CRUD privileges).');
+  }
+}
+
+async function saveActiveRoute() {
+  const origPostal = AppState.originPostal || extractPostal(AppState.originText) || '543287';
+  const destPostal = AppState.destPostal || extractPostal(AppState.destText) || '149053';
+  const routeName = `${AppState.originText.split('(')[0].trim()} to ${AppState.destText.split('(')[0].trim()}`.slice(0, 95);
+
+  const routeStops = (AppState.currentRoute && Array.isArray(AppState.currentRoute.stop_codes))
+    ? AppState.currentRoute.stop_codes
+    : [];
+
+  const payload = {
+    user_id: AppState.currentUserId || 1,
+    route_name: routeName,
+    origin_postal: origPostal,
+    dest_postal: destPostal,
+    preferred_mode: AppState.activeMode || 'RAIN_SHIELD',
+    stops: routeStops,
+    db_role: AppState.dbRole || 'admin'
+  };
+
+  try {
+    const res = await fetch('/api/profiles/save_route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`Saved route #${data.route_id} to PostgreSQL (role: transiq_${AppState.dbRole})`);
+      openSavedRoutesModal();
+    } else {
+      showToast(`PostgreSQL RBAC / Constraint Error (${res.status}): ${data.detail}`);
+    }
+  } catch (e) {
+    showToast('Failed to save route.');
+  }
+}
+
+async function openSavedRoutesModal() {
+  const modal = document.getElementById('queryModal');
+  const titleEl = document.getElementById('modal-title');
+  const bodyEl = document.getElementById('modal-body-content');
+  if (!modal || !titleEl || !bodyEl) return;
+
+  titleEl.textContent = `Commuter Profiles & Saved Routes (Role: transiq_${AppState.dbRole})`;
+  bodyEl.innerHTML = '<em>Loading relational records from PostgreSQL...</em>';
+  modal.classList.add('open');
+
+  try {
+    const [profRes, routesRes] = await Promise.all([
+      fetch('/api/profiles/'),
+      fetch(`/api/profiles/${AppState.currentUserId || 1}/saved_routes`)
+    ]);
+    const profiles = profRes.ok ? await profRes.json() : [];
+    const routes = routesRes.ok ? await routesRes.json() : [];
+    const activeProf = profiles.find(p => p.user_id === (AppState.currentUserId || 1)) || profiles[0] || { user_id: 1, email: 'joseph.poon@sit.singaporetech.edu.sg', preferred_mode: 'RAIN_SHIELD', max_uncovered_walk_m: 30 };
+
+    const profileOptions = profiles.slice(0, 15).map(p =>
+      `<option value="${Number(p.user_id)}" ${p.user_id === activeProf.user_id ? 'selected' : ''}>#${Number(p.user_id)} — ${escapeHtml(p.email)} (${escapeHtml(p.preferred_mode)})</option>`
+    ).join('');
+
+    const routeRows = routes.length > 0 ? routes.map(r => `
+      <tr>
+        <td class="num">#${Number(r.route_id)}</td>
+        <td><strong>${escapeHtml(r.route_name)}</strong></td>
+        <td class="num">${escapeHtml(r.origin_postal)} &rarr; ${escapeHtml(r.dest_postal)}</td>
+        <td><span class="pill shelter">${escapeHtml(r.preferred_mode)}</span></td>
+        <td style="text-align: right; white-space: nowrap;">
+          <button class="btn-table-action" onclick="loadSavedRoute('${escapeStr(r.origin_postal)}', '${escapeStr(r.dest_postal)}', '${escapeStr(r.preferred_mode)}')">Load</button>
+          <button class="btn-table-action" style="color: var(--signal); margin-left: 4px;" onclick="deleteSavedRoute(${Number(r.route_id)})">Delete</button>
+        </td>
+      </tr>
+    `).join('') : `<tr><td colspan="5" style="text-align: center; color: var(--ink-muted);">No saved routes for this commuter profile yet. Click [+ Save Route] on any route.</td></tr>`;
+
+    bodyEl.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 14px;">
+        <div style="background: var(--surface-subtle); padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius); display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; justify-content: space-between;">
+          <div style="flex: 1; min-width: 220px;">
+            <label class="field-label" for="modal-profile-select">Active Commuter Profile (commuter_profile)</label>
+            <select id="modal-profile-select" class="field-input" style="width: 100%; height: 34px; border: 1px solid var(--border); padding: 0 8px;" onchange="switchActiveProfile(this.value)">
+              ${profileOptions}
+            </select>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <input type="number" id="modal-max-walk" value="${Number(activeProf.max_uncovered_walk_m ?? 50)}" min="0" max="500" style="width: 72px; height: 34px; border: 1px solid var(--border); padding: 0 6px; font-family: var(--font-mono);" title="Max uncovered walk (m)">
+            <button class="btn-brutal" onclick="updateActiveProfileWalk(${Number(activeProf.user_id)}, '${escapeStr(activeProf.preferred_mode || 'RAIN_SHIELD')}', ${Boolean(activeProf.require_barrier_free)})">Update Max Walk (m)</button>
+          </div>
+        </div>
+
+        <div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <strong style="font-size: 13px;">Saved Routes (saved_route &bowtie; commuter_saved_route)</strong>
+            <span class="num" style="font-size: 11px; color: var(--ink-muted);">${routes.length} record(s) &bull; ON DELETE CASCADE enabled</span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Route Name</th>
+                <th>Postals</th>
+                <th>Mode</th>
+                <th style="text-align: right;">CRUD Actions</th>
+              </tr>
+            </thead>
+            <tbody>${routeRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } catch (e) {
+    bodyEl.innerHTML = '<em>Failed to load saved routes.</em>';
+  }
+}
+
+function switchActiveProfile(uid) {
+  AppState.currentUserId = parseInt(uid, 10) || 1;
+  openSavedRoutesModal();
+}
+
+async function updateActiveProfileWalk(uid, prefMode = 'RAIN_SHIELD', reqBarrierFree = false) {
+  const walkEl = document.getElementById('modal-max-walk');
+  const parsed = parseInt(walkEl ? walkEl.value : '50', 10);
+  const maxWalk = Number.isNaN(parsed) ? 50 : parsed;
+  try {
+    const res = await fetch(`/api/profiles/${uid}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preferred_mode: prefMode || 'RAIN_SHIELD',
+        max_uncovered_walk_m: maxWalk,
+        require_barrier_free: Boolean(reqBarrierFree),
+        db_role: AppState.dbRole || 'admin'
+      })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`Updated commuter_profile #${uid}: max_uncovered_walk_m = ${maxWalk}m`);
+      openSavedRoutesModal();
+    } else {
+      showToast(`PostgreSQL RBAC Blocked (${res.status}): ${data.detail}`);
+    }
+  } catch (e) {}
+}
+
+async function deleteSavedRoute(routeId) {
+  try {
+    const res = await fetch(`/api/profiles/saved_routes/${routeId}?db_role=${AppState.dbRole || 'admin'}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`Deleted saved_route #${routeId} (cascaded across junction tables)`);
+      openSavedRoutesModal();
+    } else {
+      showToast(`PostgreSQL RBAC Blocked (${res.status}): ${data.detail}`);
+    }
+  } catch (e) {}
+}
+
+function loadSavedRoute(origPostal, destPostal, mode) {
+  AppState.originPostal = origPostal;
+  AppState.destPostal = destPostal;
+  AppState.originText = `Postal ${origPostal} (${origPostal})`;
+  AppState.destText = `Postal ${destPostal} (${destPostal})`;
+  const fromEl = document.getElementById('input-from');
+  const toEl = document.getElementById('input-to');
+  if (fromEl) fromEl.value = AppState.originText;
+  if (toEl) toEl.value = AppState.destText;
+  closeModal();
+  computeRoute();
+}

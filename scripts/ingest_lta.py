@@ -480,11 +480,11 @@ def ingest_congestion_logs(conn):
 def ingest_live_crowd_snapshots(conn):
     print("\n[8/9] Ingesting Live Crowd Snapshots...")
     with conn.cursor() as cur:
-        cur.execute("SELECT stop_code FROM transit_stop LIMIT 500;")
-        sample_stops = [r[0] for r in cur.fetchall()]
+        cur.execute("SELECT stop_code FROM transit_stop;")
+        all_stops = [r[0] for r in cur.fetchall()]
 
         snapshots = []
-        for code in sample_stops:
+        for code in all_stops:
             level = random.choices(["SEA", "SDA", "LSD"], weights=[0.6, 0.3, 0.1])[0]
             snapshots.append((code, None, level))
 
@@ -553,9 +553,31 @@ def ingest_sample_profiles_and_routes(conn):
                         (rid, s_code, order),
                     )
 
-    conn.commit()
-    print("  Inserted sample profiles and saved routes.")
+        # Sync verified 88 landmark/commercial postal codes into hdb_building for FK integrity
+        catalog_file = ROOT_DIR / "data" / "verified_88_locations.json"
+        if catalog_file.exists():
+            with open(catalog_file) as f:
+                landmarks = json.load(f)
+            for lm in landmarks:
+                p_code = str(lm.get("postal_code", "")).strip()
+                lat = float(lm.get("latitude", 1.35))
+                lon = float(lm.get("longitude", 103.82))
+                label = str(lm.get("label", "Landmark")).split("(")[0].strip()[:95]
+                if len(p_code) == 6 and 1.0 <= lat <= 1.5 and 103.0 <= lon <= 104.5:
+                    cur.execute(
+                        """
+                        INSERT INTO hdb_building (postal_code, block_no, street_name, town, latitude, longitude, geom)
+                        VALUES (%s, 'HUB', %s, 'SINGAPORE', %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326))
+                        ON CONFLICT (postal_code) DO NOTHING;
+                        """,
+                        (p_code, label, lat, lon, lon, lat),
+                    )
 
+        # Refresh materialized view mv_sheltered_access after all spatial tables are populated
+        cur.execute("REFRESH MATERIALIZED VIEW mv_sheltered_access;")
+
+    conn.commit()
+    print("  Inserted sample profiles, synced landmark postals, and refreshed mv_sheltered_access.")
 
 def main():
     print("=========================================================")

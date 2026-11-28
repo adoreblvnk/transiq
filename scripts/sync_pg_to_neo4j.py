@@ -59,6 +59,7 @@ def setup_constraints(session):
         "CREATE CONSTRAINT unique_bus_stop IF NOT EXISTS FOR (b:BusStop) REQUIRE b.code IS UNIQUE",
         "CREATE CONSTRAINT unique_mrt_exit IF NOT EXISTS FOR (m:MRTExit) REQUIRE m.id IS UNIQUE",
         "CREATE CONSTRAINT unique_comm_postal IF NOT EXISTS FOR (c:CommercialBuilding) REQUIRE c.postal_code IS UNIQUE",
+        "CREATE INDEX idx_building_postal IF NOT EXISTS FOR (b:Building) ON (b.postal_code)",
         "CREATE INDEX idx_bus_stop_name IF NOT EXISTS FOR (b:BusStop) ON (b.name)",
         "CREATE INDEX idx_mrt_exit_stn IF NOT EXISTS FOR (m:MRTExit) ON (m.station_code)",
     ]
@@ -120,7 +121,7 @@ def sync_nodes(pg_conn, session):
                 """
                 UNWIND $batch AS row
                 MERGE (h:HDBBlock {postal_code: row.postal_code})
-                SET h.block_no = row.block_no, h.street_name = row.street_name, h.town = row.town,
+                SET h:Building, h.block_no = row.block_no, h.street_name = row.street_name, h.town = row.town,
                     h.lat = row.lat, h.lon = row.lon,
                     h.location = point({latitude: row.lat, longitude: row.lon})
                 """,
@@ -161,8 +162,6 @@ def sync_nodes(pg_conn, session):
                                 "lat": lat,
                                 "lon": lon,
                             })
-                            if len(comm_list) >= 2000:
-                                break
 
         print(f"Projecting {len(comm_list)} CommercialBuilding nodes...")
         for i in range(0, len(comm_list), BATCH_SIZE):
@@ -171,7 +170,7 @@ def sync_nodes(pg_conn, session):
                 """
                 UNWIND $batch AS row
                 MERGE (c:CommercialBuilding {postal_code: row.postal_code})
-                SET c.name = row.name, c.lat = row.lat, c.lon = row.lon,
+                SET c:Building, c.name = row.name, c.lat = row.lat, c.lon = row.lon,
                     c.location = point({latitude: row.lat, longitude: row.lon})
                 """,
                 batch=batch,
@@ -268,7 +267,7 @@ def sync_station_transfers(session):
             MATCH (from:MRTExit {id: row.from_stop_code})
             MATCH (to:MRTExit {id: row.to_stop_code})
             MERGE (from)-[r:STATION_TRANSFER]->(to)
-            SET r.walking_time_min = row.transfer_time_min,
+            SET r.walking_time_min = coalesce(row.est_transfer_time_min, row.transfer_time_min, 2.0),
                 r.is_sheltered = row.is_sheltered,
                 r.distance_m = row.walk_distance_m,
                 r.escalator_count = 2
@@ -329,8 +328,7 @@ def sync_walkway_connections(pg_conn, session):
             FROM hdb_building h
             JOIN transit_stop ts ON ST_DWithin(h.geom, ts.geom, 0.0050)
             JOIN linkway_stop_access lsa ON lsa.stop_code = ts.stop_code
-            WHERE ts.stop_type = 'BUS_STOP'
-            LIMIT 25000;
+            WHERE ts.stop_type = 'BUS_STOP';
             """
         )
         sheltered_hdb_bus = [
@@ -366,8 +364,7 @@ def sync_walkway_connections(pg_conn, session):
             FROM hdb_building h
             JOIN transit_stop ts ON ST_DWithin(h.geom, ts.geom, 0.0040)
             JOIN linkway_stop_access lsa ON lsa.stop_code = ts.stop_code
-            WHERE ts.stop_type = 'MRT_EXIT'
-            LIMIT 15000;
+            WHERE ts.stop_type = 'MRT_EXIT';
             """
         )
         sheltered_hdb_mrt = [
@@ -462,8 +459,7 @@ def sync_walkway_connections(pg_conn, session):
             FROM hdb_building h
             JOIN transit_stop ts ON ST_DWithin(h.geom, ts.geom, 0.0045)
             WHERE ts.stop_type = 'BUS_STOP'
-              AND ts.stop_code NOT IN (SELECT stop_code FROM linkway_stop_access)
-            LIMIT 15000;
+              AND ts.stop_code NOT IN (SELECT stop_code FROM linkway_stop_access);
             """
         )
         unsheltered_hdb_bus = [

@@ -51,6 +51,14 @@
         <button class="nav-tab" id="tab-benchmarks" role="tab" aria-selected="false" aria-controls="pane-benchmarks" onclick="switchPage('benchmarks', this)">Benchmarks</button>
       </nav>
     </div>
+    <div class="header-actions" style="display: flex; align-items: center; gap: 8px;">
+      <button type="button" class="btn-brutal" id="btn-role-toggle" onclick="toggleDbRole()" title="Toggle PostgreSQL Role-Based Access Control (SET LOCAL ROLE)">
+        <span id="label-db-role">DB Role: transiq_admin (R/W)</span>
+      </button>
+      <button type="button" class="btn-brutal btn-primary" id="btn-saved-routes" onclick="openSavedRoutesModal()">
+        <span>Saved Routes &amp; Profiles</span>
+      </button>
+    </div>
   </header>
 
   <!-- Main Landmark Container -->
@@ -134,10 +142,15 @@
               </div>
             </div>
 
-            <button type="button" class="btn-inspect-query" onclick="openQueryModal()">
-              <span>[Inspect Query Execution Plan]</span>
-              <span class="num" id="card-latency">22.2 ms</span>
-            </button>
+            <div style="display: flex; gap: 6px; margin-top: 4px;">
+              <button type="button" class="btn-inspect-query" style="flex: 1;" onclick="openQueryModal()">
+                <span>[Inspect Query Plan]</span>
+                <span class="num" id="card-latency">22.2 ms</span>
+              </button>
+              <button type="button" class="btn-inspect-query" id="btn-save-route" style="flex: 0 0 auto; color: var(--shelter); font-weight: 700;" onclick="saveActiveRoute()">
+                <span>[+ Save Route]</span>
+              </button>
+            </div>
           </div>
 
           <!-- Strict Shelter Fallback Notice -->
@@ -220,7 +233,7 @@
               <div class="view-banner">
                 <div>
                   <h2 class="view-title">Transit Crowding Telemetry</h2>
-                  <p class="view-desc">Station volume rankings sampled across morning peak passenger OD logs</p>
+                  <p class="view-desc">Station volume rankings aggregated across 990,590 hourly passenger volume logs</p>
                 </div>
                 <button class="btn-brutal btn-primary" onclick="triggerMaterializedViewRefresh()" id="btn-refresh-mv">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>

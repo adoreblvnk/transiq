@@ -140,7 +140,10 @@ def test_postgresql():
 
 def test_neo4j():
     print("\n--- 2. Testing Neo4j Graph Database ---")
-    driver = GraphDatabase.driver("bolt://localhost:7687", auth=("neo4j", "transiq_secret"))
+    driver = GraphDatabase.driver(
+        os.getenv("NEO4J_URI", "bolt://localhost:7687"),
+        auth=(os.getenv("NEO4J_USER", "neo4j"), os.getenv("NEO4J_PASSWORD", "transiq_secret")),
+    )
     with driver.session() as session:
         # Node counts
         labels = ["BusStop", "MRTExit", "HDBBlock", "CommercialBuilding"]

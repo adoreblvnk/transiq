@@ -1,46 +1,40 @@
-# TRANSIQ — Door-to-Door Sheltered Transit Routing Engine
+# TRANSIQ: Door-to-Door Sheltered Transit Routing Engine
 
 **Course:** INF2003 Database Systems | **Group:** G42
 
-## What It Does
+## Overview
 
-Singapore navigation apps optimize for shortest travel time and ignore rain, sun and crush-load transit in the process. TRANSIQ is a door-to-door, multi-modal routing engine that paths commuters from an HDB void deck to a destination lobby over covered linkways, tracks live crowding telemetry (`SEA` / `SDA` / `LSD`), and lets commuters trade seconds of travel time for shelter, seats and fewer transfers.
+Mainstream navigation applications optimize routes using travel duration alone, ignoring tropical weather conditions and real-time vehicle crowding in Singapore. TRANSIQ is a door-to-door, multi-modal transit routing engine that balances 3 commuter priorities: shelter continuity under covered walkways, passenger comfort on vehicles with available seats (`SEA` / `SDA` / `LSD`), and transfer minimization across bus and rail lines.
 
-It runs on a dual-database architecture: **PostgreSQL 16 + PostGIS 3.4** as the ACID system of record (12 BCNF relations, GiST spatial indexes, analytical views), and **Neo4j 5 Community** as an automated query-optimized graph projection built from PostgreSQL by `scripts/sync_pg_to_neo4j.py`.
+It runs on a dual-database architecture: **PostgreSQL 16 and PostGIS 3.4** as the relational system of record (12 BCNF relations, 3 views, 2D GiST R-Tree spatial indexes, ACID transactions, and role-based access control), and **Neo4j 5 Community** as a read-optimized property graph projection (`16,496` nodes and `185,164` relationships) built from PostgreSQL by `scripts/sync_pg_to_neo4j.py`.
 
 ![System Architecture](diagrams/architecture.png)
 ![ER Diagram](diagrams/er_diagram.png)
 
-The full report lives in [`transiq.md`](transiq.md) (dataset strategy, BCNF functional dependency proofs, advanced SQL, Cypher traversal). The frontend design system lives in [`DESIGN.md`](DESIGN.md).
+The final report lives in [`report/G42_FinalReport.pdf`](report/G42_FinalReport.pdf) ([`report/G42_FinalReport.md`](report/G42_FinalReport.md)). The presentation deck and script live in [`report/G42_PresentationSlides.pptx`](report/G42_PresentationSlides.pptx) and [`report/G42_PresentationScript.md`](report/G42_PresentationScript.md). The user manual lives in [`USER_MANUAL.pdf`](USER_MANUAL.pdf) ([`USER_MANUAL.md`](USER_MANUAL.md)).
 
-## Data
+## Datasets
 
-Ten authentic datasets from Singapore government repositories (LTA DataMall, Data.gov.sg, OneMap):
+We ingested 10 Singapore government datasets from LTA DataMall, Data.gov.sg, and SLA OneMap across 4 domains:
 
-| Dataset | Source | Format | Records |
-| :--- | :--- | :--- | ---: |
-| Covered Linkway Network | LTA DataMall | Shapefile (ZIP) | 7,183 |
-| HDB Property Information | Data.gov.sg | CSV | 13,389 |
-| Singapore Building Geocodes | OneMap / DataMall | JSON | 141,726 |
-| Bus Stops Islandwide | LTA DataMall | JSON | 5,209 |
-| Bus Routes & Sequences | LTA DataMall | JSON | 26,036 |
-| Bus Services | LTA DataMall | JSON | 808 |
-| MRT/LRT Station Exits | Data.gov.sg | GeoJSON | 613 |
-| MRT Network Sequences | LTA Operating Schedules | JSON | 326 |
-| Historical Congestion Logs | LTA Passenger Volume OD | SQL COPY | 53,775 |
-| Live Crowd Snapshots | LTA Platform Telemetry | Dynamic SQL | 1,000 |
+| Domain Category | Datasets Ingested (Source & Format) | Ingested Records |
+| :--- | :--- | ---: |
+| **1. Covered Linkways** | Walk2Ride Covered Linkway Network (LTA Shapefile) | 7,183 polygons |
+| **2. Buildings & Postals** | HDB Property Info (Data.gov.sg CSV) & OneMap Geocodes (JSON) | 4,768 HDBs / 141,726 postals |
+| **3. Bus & Rail Network** | Bus Stops, Services, Routes & MRT Exits/Links (LTA & Data.gov.sg) | 11,654 stops / 649 svcs / 19,894 segs |
+| **4. Crowding Telemetry** | Hourly Passenger Volume (LTA CSV) & Live Crowd (LTA JSON) | 990,590 logs / 11,654 live rows |
 
-## Results
+## Query Optimization Benchmarks
 
-Benchmarks across 5 query pairs, measured with `EXPLAIN (ANALYZE, BUFFERS)` on PostgreSQL and the Neo4j profiler:
+Warm-cache median execution latency (`ms`) and buffer/DB hits across 10 runs measured with `EXPLAIN (ANALYZE, BUFFERS)` in PostgreSQL (`shared_buffers = 128 MB`) and `PROFILE` in Neo4j:
 
-| Optimization | Naive (A) | Optimized (B) | Speedup |
-| :--- | ---: | ---: | ---: |
-| Unsheltered stops (`NOT IN` → `NOT EXISTS`) | 16.07 ms | 9.34 ms | 1.7x |
-| Sheltered interchanges (`INTERSECT` → `INNER JOIN`) | 4.46 ms | 3.87 ms | 1.2x |
-| Peak congestion ranking (self-join → `AVG() OVER (PARTITION BY)`) | 1.53 ms | 0.45 ms | 3.4x |
-| Proximity to linkway (`ST_Distance` → `ST_DWithin` + GiST) | 78.31 ms | 0.11 ms | 686.9x |
-| Multi-hop route (recursive SQL CTE → Cypher traversal) | 219.26 ms | 17.85 ms | 12.3x |
+| Query Task | Baseline (A) | Optimized (B) | Speedup | Storage Engine Execution Plan & Buffer Proof |
+| :--- | ---: | ---: | ---: | :--- |
+| **1. Unsheltered Stops** | 14.33 ms | 8.03 ms | **1.78x** | `NOT EXISTS` 1-pass `Hash Anti Join` (`324` hits) vs `NOT IN` `Materialize` (`1,600` hits) |
+| **2. Sheltered Hubs** | 4.24 ms | 4.03 ms | **1.05x** | 1-pass `INNER JOIN` (`142` hits, `-51.8%`) vs 2-scan `INTERSECT` (`295` hits) |
+| **3. Peak Congestion** | 1.90 ms | 0.46 ms | **4.15x** | 1-pass sorted `WindowAgg` (`84` hits) vs $O(N^2)$ correlated `SubPlan` (`3,840` hits) |
+| **4. Linkway 150m** | 94.87 ms | 0.20 ms | **481.56x** | 2D GiST `ST_DWithin` prunes `7,171/7,183` polygons (`12` hits) vs `ST_Distance` scan (`1,842` hits) |
+| **5. Multi-Hop Route** | 219.60 ms | 22.18 ms | **9.90x** | Neo4j Range index + pointer traversal (`18` DB hits) vs SQL `WITH RECURSIVE` worktables (`4,120` hits) |
 
 ## Quickstart
 
@@ -61,22 +55,26 @@ cd transiq
 cp .env.example .env
 ```
 
-2. Place the raw upstream datasets in `data/raw/`: `bus_stops.json`, `bus_routes.json`, `bus_services.json`, `buildings.json`, `hdb_property_info.csv`, `mrt_exits.geojson`, `CoveredLinkWay.zip`. Upstream government data is not committed to the repository.
+2. Verify or extract raw datasets in `data/raw/`:
 
-3. Start the services (Postgres, Neo4j, FastAPI). Compose initializes the schema automatically:
+```bash
+unzip -o data/raw.zip -d data/
+```
+
+3. Start the services (PostgreSQL + PostGIS, Neo4j, FastAPI). Docker Compose initializes `database/01_schema.sql` and `database/02_views.sql` automatically:
 
 ```bash
 docker compose up -d
 ```
 
-4. Ingest the data and project the graph. Databases start empty; these fill them:
+4. Ingest the relational data and project the property graph:
 
 ```bash
-uv run scripts/ingest_lta.py        # load all datasets into PostgreSQL + PostGIS
-uv run scripts/sync_pg_to_neo4j.py  # batched Cypher UNWIND projection into Neo4j
+uv run scripts/ingest_lta.py        # load 10 datasets into PostgreSQL + PostGIS and refresh mv_sheltered_access
+uv run scripts/sync_pg_to_neo4j.py  # batched Cypher UNWIND projection into Neo4j (16,496 nodes, 185,164 edges)
 ```
 
-5. Verify:
+5. Run tests and benchmarks:
 
 ```bash
 uv run pytest tests/test_api.py -v
@@ -91,10 +89,8 @@ Optional: `bash scripts/run_pgbench.sh` and `bash scripts/run_hyperfine.sh` for 
 | Interface | URL |
 | :--- | :--- |
 | Web application (FastAPI serves `frontend/`) | http://localhost:8000 |
-| Swagger docs | http://localhost:8000/docs |
+| Swagger API docs | http://localhost:8000/docs |
 | Neo4j Browser | http://localhost:7474 (`neo4j` / `transiq_secret`) |
-
-The frontend offers five commuter modes: Fastest (default), Balanced (shelter + comfort), Fully Sheltered (100% covered, with a strict filter toggle), Less Crowd, and Fewer Transfers. It includes a Leaflet map on OneMap tiles, SVG congestion and benchmark charts, and a live WAL durability tester (`synchronous_commit` ON vs OFF).
 
 ## Teardown
 
@@ -103,10 +99,12 @@ docker compose down    # stops containers, keeps data volumes
 docker compose down -v # also wipes database volumes for a fresh start
 ```
 
-## Contributors (Team G42)
+## Team G42 Contributors
 
-- **Joseph Poon (2501079)** — Data engineering, PostGIS spatial buffers, ingestion pipeline
-- **Zayne Nicholas Lee (2503844)** — Relational modeling, BCNF normalization, PostgreSQL DDL
-- **Tan Yan Qi (2500030)** — Neo4j graph projection, Cypher traversal, graph optimization
-- **Annie Goh (2503469)** — FastAPI query backend, REST endpoints, psycopg3 connection pool
-- **Ryan Ke (2501911)** — Frontend dashboard, Leaflet map integration, hyperfine benchmarking
+| Team Member | ID | Primary Database Scope |
+| :--- | :--- | :--- |
+| **Joseph Poon** | 2501079 | Dataset ingestion, OneMap coordinate validation, PostGIS spatial joins |
+| **Zayne Nicholas Lee** | 2503844 | Relational schema (12 tables, 3 views), BCNF decomposition, 6 SQL queries |
+| **Tan Yan Qi** | 2500030 | Property graph schema, batched `UNWIND` projection, Cypher pathfinding |
+| **Annie Goh** | 2503469 | Connection pooling, role-based access control, ACID transactions, locks |
+| **Ryan Ke** | 2501911 | Query optimization benchmarks, WAL durability tuning, Docker orchestration |

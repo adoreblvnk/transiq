@@ -14,6 +14,8 @@ const AppState = {
   leafletMap: null,
   mapLayers: [],
   rawCongestionRows: [],
+  currentUserId: 1,
+  dbRole: 'admin',
   customSelectValues: {
     'select-filter-mode': 'ALL',
     'select-filter-limit': '10',
@@ -39,4 +41,13 @@ function extractPostal(str) {
 
 function escapeStr(str) {
   return (str || '').replace(/'/g, "\\'");
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

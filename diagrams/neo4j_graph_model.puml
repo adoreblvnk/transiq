@@ -1,73 +1,76 @@
 @startuml neo4j_graph_model
 
 top to bottom direction
+hide circle
+hide empty members
 skinparam backgroundColor #FFFFFF
+skinparam nodesep 85
+skinparam ranksep 42
+skinparam padding 3
+skinparam padding 4
 skinparam defaultFontName Helvetica
-skinparam roundcorner 6
-skinparam shadowing false
-skinparam nodesep 90
-skinparam ranksep 65
-skinparam entity {
+skinparam defaultFontSize 13
+skinparam class {
   BackgroundColor #F8FAFC
-  BorderColor #1E293B
+  HeaderBackgroundColor #E2E8F0
+  BorderColor #334155
   FontName Helvetica
-  FontSize 12
+  FontSize 13
 }
 skinparam arrow {
-  Color #2563EB
+  Color #1E40AF
   FontColor #0F172A
-  FontSize 11
+  FontSize 12
   FontName Helvetica
 }
 
-entity "(:HDBBlock)" as hdb #DBEAFE {
-  *postal_code : VARCHAR(6) <<UNIQUE>>
-  --
-  block_no : VARCHAR(10)
-  street_name : VARCHAR(100)
-  town : VARCHAR(50)
-  lat : FLOAT
-  lon : FLOAT
-  location : Point(WGS84)
+class "(:HDBBlock)" as HDB <<Node Label>> {
+  + postal_code : String {UNIQUE}
+  + block_no : String
+  + street_name : String
+  + town : String
+  + lat : Float
+  + lon : Float
+  + location : Point
 }
 
-entity "(:BusStop)" as bus #FEF3C7 {
-  *code : VARCHAR(20) <<UNIQUE>>
-  --
-  name : VARCHAR(100) <<INDEX>>
-  lat : FLOAT
-  lon : FLOAT
-  location : Point(WGS84)
+class "(:BusStop)" as Bus <<Node Label>> {
+  + code : String {UNIQUE}
+  + name : String {INDEX}
+  + lat : Float
+  + lon : Float
+  + location : Point
 }
 
-entity "(:MRTExit)" as mrt #DCFCE7 {
-  *id : VARCHAR(20) <<UNIQUE>>
-  --
-  name : VARCHAR(100)
-  station_code : VARCHAR(10) <<INDEX>>
-  lat : FLOAT
-  lon : FLOAT
-  location : Point(WGS84)
+class "(:CommercialBuilding)" as Comm <<Node Label>> {
+  + postal_code : String {UNIQUE}
+  + name : String
+  + lat : Float
+  + lon : Float
+  + location : Point
 }
 
-entity "(:CommercialBuilding)" as comm #F3E8FF {
-  *postal_code : VARCHAR(6) <<UNIQUE>>
-  --
-  name : VARCHAR(100)
-  lat : FLOAT
-  lon : FLOAT
-  location : Point(WGS84)
+class "(:MRTExit)" as MRT <<Node Label>> {
+  + id : String {UNIQUE}
+  + name : String
+  + station_code : String {INDEX}
+  + lat : Float
+  + lon : Float
+  + location : Point
 }
 
-hdb -down-> bus : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered, barrier_free}"
-hdb -down-> mrt : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+HDB "0..*" <-right-> "0..*" Bus : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered,\nbarrier_free}"
+HDB "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
 
-bus -right-> mrt : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
+Comm "0..*" <-right-> "0..*" MRT : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered,\nbarrier_free}"
+Bus "0..*" <-down-> "0..*" Comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
 
-bus -up-> bus : "[:TRANSIT_RIDE]\n{service, avg_duration_min,\ndistance_km, live_load}"
-mrt -up-> mrt : "[:TRANSIT_RIDE {service, avg_duration_min, live_load}]\n[:STATION_TRANSFER {walking_time_min, is_sheltered}]"
+Bus "0..*" <-down-> "0..*" MRT : "[:SHELTERED_WALK]\n{distance_m, is_covered}"
 
-bus -down-> comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]"
-mrt -down-> comm : "[:SHELTERED_WALK]\n[:UNSHELTERED_WALK]\n{distance_m, is_covered, barrier_free}"
+Bus "1..*" --> "1..*" Bus : "[:TRANSIT_RIDE]\n{service, avg_duration_min,\ndistance_km, live_load}"
+
+MRT "1..*" --> "1..*" MRT : "[:TRANSIT_RIDE]\n{service, avg_duration_min, live_load}\n[:STATION_TRANSFER]\n{walking_time_min, is_sheltered}"
+
+HDB -[hidden]down-> Comm
 
 @enduml

@@ -89,15 +89,21 @@ function openQueryModal() {
       <span>Neo4j Cypher Traversal (Query-Optimized Graph)</span>
       <span class="num">22.2 ms · 4 hops · 18 DB hits</span>
     </div>
-    <pre class="query-pre"><code class="language-sql">MATCH (start:HDBBlock {postal_code: $origin_postal})
-MATCH (dest:CommercialBuilding {postal_code: $dest_postal})
-MATCH p = shortestPath((start)-[:SHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
-WHERE ($strict_mode = false OR ALL(r IN relationships(p) WHERE type(r) <> 'UNSHELTERED_WALK'))
-RETURN p,
-       reduce(t = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'TRANSIT_RIDE'] | t + r.avg_duration_min) AS base_travel_time,
-       reduce(s = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'SHELTERED_WALK'] | s + r.distance_m) AS sheltered_m
-ORDER BY (base_travel_time + (sheltered_m * $weight_unsheltered)) ASC
-LIMIT 1;</code></pre>
+    <pre class="query-pre"><code class="language-sql">MATCH p = (start:Building {postal_code: $origin_postal})
+  -[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*1..8]->
+  (dest:Building {postal_code: $dest_postal})
+WHERE ($strict_mode = false OR ALL(r IN relationships(p)
+  WHERE type(r) <> 'UNSHELTERED_WALK' AND (type(r) <> 'TRANSIT_RIDE' OR r.live_load <> 'LSD')))
+WITH p, [r IN relationships(p) WHERE type(r)='TRANSIT_RIDE'] AS legs,
+  [r IN relationships(p) WHERE type(r)='UNSHELTERED_WALK'] AS u_walks
+WITH p, reduce(t=0.0, r IN legs | t+r.avg_duration_min) AS base_t,
+  reduce(u=0.0, r IN u_walks | u+r.distance_m) AS open_m,
+  reduce(a={c:0, p:''}, r IN legs | CASE WHEN a.p='' OR a.p=r.service
+    THEN {c:a.c, p:r.service} ELSE {c:a.c+1, p:r.service} END).c AS xfers,
+  size([r IN legs WHERE r.live_load='LSD']) AS lsd
+RETURN [n IN nodes(p) | coalesce(n.name, n.postal_code, n.code)] AS route,
+  (base_t + open_m*$w_walk + lsd*$w_crowd + xfers*$w_xfer) AS score
+ORDER BY score ASC LIMIT 1;</code></pre>
 
     <div class="query-block-title" style="margin-top: 14px;">
       <span>PostgreSQL Recursive CTE Plan (Relational Alternative)</span>
@@ -136,21 +142,24 @@ function openSqlModal(type) {
       <span class="num">0.46 ms · PostGIS + PostgreSQL 16</span>
     </div>
     <pre class="query-pre"><code class="language-sql">CREATE OR REPLACE VIEW v_peak_congestion AS
+WITH hourly_agg AS (
+    SELECT stop_code, hour_of_day,
+           ROUND(AVG(commuter_volume))::int AS commuter_volume,
+           ROUND(AVG(crowd_index))::int AS crowd_index
+    FROM historical_congestion_log
+    WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+    GROUP BY stop_code, hour_of_day
+)
 SELECT 
-    stop_code,
-    hour_of_day,
-    commuter_volume,
-    crowd_index,
+    stop_code, hour_of_day, commuter_volume, crowd_index,
     AVG(commuter_volume) OVER (
-        PARTITION BY stop_code 
-        ORDER BY hour_of_day 
+        PARTITION BY stop_code ORDER BY hour_of_day 
         ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
     ) AS rolling_3hr_avg,
     DENSE_RANK() OVER (
-        PARTITION BY hour_of_day 
-        ORDER BY commuter_volume DESC
+        PARTITION BY hour_of_day ORDER BY commuter_volume DESC
     ) AS congestion_rank
-FROM historical_congestion_log;</code></pre>
+FROM hourly_agg;</code></pre>
   `;
 
   document.getElementById('modal-body-content').innerHTML = content;
@@ -187,7 +196,6 @@ FROM transit_stop ts
 WHERE ts.stop_type = 'BUS_STOP'
   AND NOT EXISTS (
       SELECT 1 FROM linkway_stop_access lsa
-      JOIN covered_linkway l ON lsa.linkway_id = l.linkway_id
       WHERE lsa.stop_code = ts.stop_code
         AND lsa.is_sheltered = TRUE
         AND lsa.walk_distance_m <= 200
@@ -255,7 +263,14 @@ WHERE ts.stop_type = 'MRT_EXIT' AND lsa.is_sheltered = TRUE;`
             ->  Bitmap Heap Scan on historical_congestion_log (cost=8.20..42.10 rows=1000 width=28)
                   Recheck Cond: (day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9)
                   Buffers: shared hit=84`,
-      optQuery: `SELECT 
+      optQuery: `WITH hourly_agg AS (
+    SELECT stop_code, hour_of_day,
+           ROUND(AVG(commuter_volume))::int AS commuter_volume
+    FROM historical_congestion_log
+    WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+    GROUP BY stop_code, hour_of_day
+)
+SELECT 
     stop_code, hour_of_day, commuter_volume,
     AVG(commuter_volume) OVER (
         PARTITION BY stop_code ORDER BY hour_of_day
@@ -264,8 +279,7 @@ WHERE ts.stop_type = 'MRT_EXIT' AND lsa.is_sheltered = TRUE;`
     DENSE_RANK() OVER (
         PARTITION BY hour_of_day ORDER BY commuter_volume DESC
     ) AS congestion_rank
-FROM historical_congestion_log
-WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+FROM hourly_agg
 LIMIT 1000;`,
       naiveTitle: "Formulation A: Correlated Self-Join (O(N^2) Repeated Scans)",
       naiveMetrics: "1.90 ms · 3,840 buffer hits · Repetitive SubPlan Loop",
@@ -333,15 +347,12 @@ WHERE h.postal_code = '640183'
 |   (Traverses memory pointers between :HDBBlock, :BusStop, :MRTExit)   |
 | +NodeIndexSeek    | 1              | 2    | 1.1 ms  |
 +-------------------+----------------+------+---------+`,
-      optQuery: `MATCH (start:HDBBlock {postal_code: $origin_postal})
-MATCH (dest:CommercialBuilding {postal_code: $dest_postal})
-MATCH p = shortestPath((start)-[:SHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
-WHERE ($strict_mode = false OR ALL(r IN relationships(p) WHERE type(r) <> 'UNSHELTERED_WALK'))
-RETURN p,
-       reduce(t = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'TRANSIT_RIDE'] | t + r.avg_duration_min) AS base_travel_time,
-       reduce(s = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'SHELTERED_WALK'] | s + r.distance_m) AS sheltered_m
-ORDER BY (base_travel_time + (sheltered_m * $weight_unsheltered)) ASC
-LIMIT 1;`,
+      optQuery: `MATCH (start:Building {postal_code: $origin_postal})
+MATCH (dest:Building {postal_code: $dest_postal})
+MATCH p = shortestPath((start)-[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
+WHERE ($strict_mode = false OR ALL(r IN relationships(p)
+  WHERE type(r) <> 'UNSHELTERED_WALK' AND (type(r) <> 'TRANSIT_RIDE' OR r.live_load <> 'LSD')))
+RETURN p LIMIT 1;`,
       naiveTitle: "Formulation A: PostgreSQL Recursive CTE Pathfinding",
       naiveMetrics: "219.60 ms · 4,120 buffer hits · Multi-table join memory stack",
       naivePlan: `->  CTE Scan on transit_path (cost=0.00..2840.50 rows=1000 width=48)
@@ -493,15 +504,12 @@ WHERE h.postal_code = '640183';</code></pre>
       <div class="query-block-title" style="background: #DBEAFE; color: #1E40AF; border: 1px solid #BFDBFE; padding: 6px 10px; border-radius: 2px;">
         <strong>Native Neo4j Cypher Path Traversal</strong>
       </div>
-      <pre class="query-pre" style="margin-top: 4px;"><code class="language-sql">MATCH (start:HDBBlock {postal_code: $origin_postal})
-MATCH (dest:CommercialBuilding {postal_code: $dest_postal})
-MATCH p = shortestPath((start)-[:SHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
-WHERE ($strict_mode = false OR ALL(r IN relationships(p) WHERE type(r) <> 'UNSHELTERED_WALK'))
-RETURN p,
-       reduce(t = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'TRANSIT_RIDE'] | t + r.avg_duration_min) AS base_travel_time,
-       reduce(s = 0.0, r IN [rel IN relationships(p) WHERE type(rel) = 'SHELTERED_WALK'] | s + r.distance_m) AS sheltered_m
-ORDER BY (base_travel_time + (sheltered_m * $weight_unsheltered)) ASC
-LIMIT 1;</code></pre>
+      <pre class="query-pre" style="margin-top: 4px;"><code class="language-sql">MATCH (start:Building {postal_code: $origin_postal})
+MATCH (dest:Building {postal_code: $dest_postal})
+MATCH p = shortestPath((start)-[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*..45]->(dest))
+WHERE ($strict_mode = false OR ALL(r IN relationships(p)
+  WHERE type(r) <> 'UNSHELTERED_WALK' AND (type(r) <> 'TRANSIT_RIDE' OR r.live_load <> 'LSD')))
+RETURN p LIMIT 1;</code></pre>
     `;
     document.getElementById('modal-body-content').innerHTML = content;
   } else if (kpiType === 'buffers') {
@@ -528,12 +536,12 @@ LIMIT 1;</code></pre>
             <td class="num">~160 MB (escapes 16MB CPU L3 cache)</td>
           </tr>
           <tr>
-            <td><strong>Strict ACID Mode (fsync = ON):</strong></td>
-            <td class="num">RPO = 0 &bull; Bound by disk fsync (~75ms per 500 rows)</td>
+            <td><strong>Strict ACID Mode (synchronous_commit = ON):</strong></td>
+            <td class="num">RPO = 0 &bull; Disk fsync (14.50 ms per 500 rows, 34,471 ops/s)</td>
           </tr>
           <tr>
-            <td><strong>High Throughput Mode (fsync = OFF):</strong></td>
-            <td class="num" style="color: var(--signal);">RPO ~200ms &bull; In-memory WAL append (6,400+ ops/sec)</td>
+            <td><strong>High Throughput Mode (synchronous_commit = OFF):</strong></td>
+            <td class="num" style="color: var(--signal);">RPO ~200ms &bull; OS WAL write (4.95 ms per 500 rows, 101,013 ops/s)</td>
           </tr>
         </table>
       </div>

@@ -12,6 +12,9 @@ CREATE CONSTRAINT unique_comm_postal IF NOT EXISTS
 FOR (c:CommercialBuilding) REQUIRE c.postal_code IS UNIQUE;
 
 // Indexes for fast spatial and name lookups
+CREATE INDEX idx_building_postal IF NOT EXISTS
+FOR (b:Building) ON (b.postal_code);
+
 CREATE INDEX idx_bus_stop_name IF NOT EXISTS
 FOR (b:BusStop) ON (b.name);
 

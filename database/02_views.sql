@@ -30,6 +30,16 @@ SELECT postal_code, block_no, town, linkway_id, is_barrier_free, roof_condition,
 FROM mv_sheltered_access;
 -- View 2: Peak Hour Congestion with Window Functions
 CREATE OR REPLACE VIEW v_peak_congestion AS
+WITH hourly_agg AS (
+    SELECT
+        stop_code,
+        hour_of_day,
+        ROUND(AVG(commuter_volume))::int AS commuter_volume,
+        ROUND(AVG(crowd_index))::int AS crowd_index
+    FROM historical_congestion_log
+    WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+    GROUP BY stop_code, hour_of_day
+)
 SELECT
     stop_code,
     hour_of_day,
@@ -42,8 +52,7 @@ SELECT
     DENSE_RANK() OVER (
         PARTITION BY hour_of_day ORDER BY commuter_volume DESC
     ) AS congestion_rank
-FROM historical_congestion_log
-WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9;
+FROM hourly_agg;
 
 -- View 3: Saved Comfort Routes & Stops
 CREATE OR REPLACE VIEW v_comfort_routes AS
@@ -55,3 +64,11 @@ JOIN saved_route_stop srs ON sr.route_id = srs.route_id
 JOIN transit_stop ts ON srs.stop_code = ts.stop_code
 WHERE sr.preferred_mode = 'COMFORT_SEATS'
 ORDER BY sr.route_id, srs.stop_order;
+
+-- Ensure RBAC SELECT/CRUD privileges cover all views and tables
+GRANT USAGE ON SCHEMA public TO transiq_guest, transiq_admin;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO transiq_guest;
+REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public FROM transiq_guest;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO transiq_admin;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO transiq_admin;
+GRANT transiq_guest, transiq_admin TO transiq;

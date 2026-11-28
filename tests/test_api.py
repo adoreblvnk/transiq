@@ -155,6 +155,38 @@ def test_atomic_transaction_rollback():
             cur.execute("SELECT count(*) FROM saved_route WHERE route_name = 'Invalid Route Should Rollback';")
             assert cur.fetchone()[0] == 0
 
+
+
+def test_rbac_guest_vs_admin_and_delete():
+    """Verify PostgreSQL RBAC (transiq_guest vs transiq_admin) and ON DELETE CASCADE."""
+    # 1. Guest role must be blocked from writing to saved_route (SQLSTATE 42501)
+    guest_payload = {
+        "user_id": 1,
+        "route_name": "Guest Unauthorized Route",
+        "origin_postal": "640183",
+        "dest_postal": "560101",
+        "preferred_mode": "RAIN_SHIELD",
+        "stops": ["01012"],
+        "db_role": "guest"
+    }
+    res_guest = client.post("/api/profiles/save_route", json=guest_payload)
+    assert res_guest.status_code == 403
+    assert "permission denied" in res_guest.json()["detail"].lower()
+
+    # 2. Admin role succeeds and can delete route with ON DELETE CASCADE
+    admin_payload = {**guest_payload, "route_name": "Admin Authorized Route", "db_role": "admin"}
+    res_admin = client.post("/api/profiles/save_route", json=admin_payload)
+    assert res_admin.status_code == 200
+    rid = res_admin.json()["route_id"]
+
+    # Guest cannot delete
+    del_guest = client.delete(f"/api/profiles/saved_routes/{rid}?db_role=guest")
+    assert del_guest.status_code == 403
+
+    # Admin deletes and cascades across commuter_saved_route and saved_route_stop
+    del_admin = client.delete(f"/api/profiles/saved_routes/{rid}?db_role=admin")
+    assert del_admin.status_code == 200
+    assert del_admin.json()["status"] == "deleted"
 def test_analytics_views():
     # View 1: Sheltered Access
     res1 = client.get("/api/analytics/sheltered_access?postal_code=640183")

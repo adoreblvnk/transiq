@@ -13,6 +13,14 @@ class ProfileCreate(BaseModel):
     preferred_mode: str = "RAIN_SHIELD"
     max_uncovered_walk_m: int = 50
     require_barrier_free: bool = False
+    db_role: str = "admin"
+
+
+class ProfileUpdate(BaseModel):
+    preferred_mode: str = "RAIN_SHIELD"
+    max_uncovered_walk_m: int = 50
+    require_barrier_free: bool = False
+    db_role: str = "admin"
 
 
 class RouteCreate(BaseModel):
@@ -22,7 +30,12 @@ class RouteCreate(BaseModel):
     dest_postal: str
     preferred_mode: str = "RAIN_SHIELD"
     stops: List[str] = []
+    db_role: str = "admin"
 
+
+def _apply_db_role(cur, db_role: str) -> None:
+    role_sql = "SET LOCAL ROLE transiq_guest;" if db_role == "guest" else "SET LOCAL ROLE transiq_admin;"
+    cur.execute(role_sql)
 
 @router.get("/")
 def list_profiles():
@@ -54,6 +67,7 @@ def create_profile(p: ProfileCreate):
     with get_pg_connection() as conn:
         with conn.cursor() as cur:
             try:
+                _apply_db_role(cur, p.db_role)
                 cur.execute(
                     """
                     INSERT INTO commuter_profile (email, preferred_mode, max_uncovered_walk_m, require_barrier_free)
@@ -64,10 +78,46 @@ def create_profile(p: ProfileCreate):
                 )
                 res = cur.fetchone()
                 conn.commit()
-                return {"user_id": res[0], "email": p.email, "created_at": str(res[1])}
+                return {"user_id": res[0], "email": p.email, "created_at": str(res[1]), "db_role": p.db_role}
             except Exception as e:
                 conn.rollback()
-                raise HTTPException(status_code=400, detail=str(e))
+                status = 403 if "permission denied" in str(e).lower() else 400
+                raise HTTPException(status_code=status, detail=str(e))
+
+
+@router.put("/{user_id}")
+def update_profile(user_id: int, p: ProfileUpdate):
+    with get_pg_connection() as conn:
+        with conn.cursor() as cur:
+            try:
+                _apply_db_role(cur, p.db_role)
+                cur.execute(
+                    """
+                    UPDATE commuter_profile
+                    SET preferred_mode = %s, max_uncovered_walk_m = %s, require_barrier_free = %s
+                    WHERE user_id = %s
+                    RETURNING user_id, preferred_mode, max_uncovered_walk_m, require_barrier_free;
+                    """,
+                    (p.preferred_mode, p.max_uncovered_walk_m, p.require_barrier_free, user_id)
+                )
+                res = cur.fetchone()
+                if not res:
+                    conn.rollback()
+                    raise HTTPException(status_code=404, detail="Profile not found")
+                conn.commit()
+                return {
+                    "status": "updated",
+                    "user_id": res[0],
+                    "preferred_mode": res[1],
+                    "max_uncovered_walk_m": res[2],
+                    "require_barrier_free": res[3],
+                }
+            except HTTPException:
+                raise
+            except Exception as e:
+                conn.rollback()
+                status = 403 if "permission denied" in str(e).lower() else 400
+                raise HTTPException(status_code=status, detail=str(e))
 
 
 @router.get("/{user_id}/saved_routes")
@@ -100,17 +150,29 @@ def get_user_saved_routes(user_id: int):
 
 @router.post("/save_route")
 def save_route(r: RouteCreate):
+    mode_map = {
+        "FASTEST": "FASTEST",
+        "BALANCED": "RAIN_SHIELD",
+        "SHELTER_STRICT": "RAIN_SHIELD",
+        "RAIN_SHIELD": "RAIN_SHIELD",
+        "CROWD": "COMFORT_SEATS",
+        "COMFORT_SEATS": "COMFORT_SEATS",
+        "TRANSFERS": "LEAST_TRANSFERS",
+        "LEAST_TRANSFERS": "LEAST_TRANSFERS",
+    }
+    db_mode = mode_map.get(r.preferred_mode, "RAIN_SHIELD")
     with get_pg_connection() as conn:
         with conn.cursor() as cur:
             try:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;")
+                _apply_db_role(cur, r.db_role)
                 cur.execute(
                     """
                     INSERT INTO saved_route (route_name, origin_postal, dest_postal, preferred_mode)
                     VALUES (%s, %s, %s, %s)
                     RETURNING route_id;
                     """,
-                    (r.route_name, r.origin_postal, r.dest_postal, r.preferred_mode)
+                    (r.route_name, r.origin_postal, r.dest_postal, db_mode)
                 )
                 route_id = cur.fetchone()[0]
 
@@ -133,7 +195,36 @@ def save_route(r: RouteCreate):
                     )
 
                 conn.commit()
-                return {"status": "success", "route_id": route_id}
+                return {"status": "success", "route_id": route_id, "db_role": r.db_role}
             except Exception as e:
                 conn.rollback()
-                raise HTTPException(status_code=400, detail=str(e))
+                status = 403 if "permission denied" in str(e).lower() else 400
+                raise HTTPException(status_code=status, detail=str(e))
+
+
+@router.delete("/saved_routes/{route_id}")
+def delete_saved_route(route_id: int, db_role: str = "admin"):
+    with get_pg_connection() as conn:
+        with conn.cursor() as cur:
+            try:
+                _apply_db_role(cur, db_role)
+                cur.execute(
+                    """
+                    DELETE FROM saved_route
+                    WHERE route_id = %s
+                    RETURNING route_id;
+                    """,
+                    (route_id,)
+                )
+                deleted = cur.fetchone()
+                if not deleted:
+                    conn.rollback()
+                    raise HTTPException(status_code=404, detail="Saved route not found")
+                conn.commit()
+                return {"status": "deleted", "route_id": deleted[0], "cascaded_tables": ["commuter_saved_route", "saved_route_stop"]}
+            except HTTPException:
+                raise
+            except Exception as e:
+                conn.rollback()
+                status = 403 if "permission denied" in str(e).lower() else 400
+                raise HTTPException(status_code=status, detail=str(e))

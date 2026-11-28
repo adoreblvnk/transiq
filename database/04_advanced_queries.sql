@@ -7,7 +7,6 @@ FROM transit_stop ts
 WHERE ts.stop_type = 'BUS_STOP'
   AND NOT EXISTS (
       SELECT 1 FROM linkway_stop_access lsa
-      JOIN covered_linkway l ON lsa.linkway_id = l.linkway_id
       WHERE lsa.stop_code = ts.stop_code
         AND lsa.is_sheltered = TRUE
         AND lsa.walk_distance_m <= 200
@@ -72,6 +71,13 @@ LIMIT 5;
 
 -- 5. Window Functions: Rolling Hourly Congestion
 -- Proves: Analytic windowing partitions by transit stop and calculates rolling 3-hour averages with dense rank.
+WITH hourly_agg AS (
+    SELECT stop_code, hour_of_day,
+           ROUND(AVG(commuter_volume))::int AS commuter_volume
+    FROM historical_congestion_log
+    WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+    GROUP BY stop_code, hour_of_day
+)
 SELECT
     stop_code, hour_of_day, commuter_volume,
     ROUND(AVG(commuter_volume) OVER (
@@ -81,8 +87,7 @@ SELECT
     DENSE_RANK() OVER (
         PARTITION BY hour_of_day ORDER BY commuter_volume DESC
     ) AS peak_congestion_rank
-FROM historical_congestion_log
-WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+FROM hourly_agg
 LIMIT 20;
 
 -- 6. PostGIS Spatial Buffer: HDB to Covered Walkways

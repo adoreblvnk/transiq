@@ -15,7 +15,7 @@
 - Lean first output: Keep documents concise, direct, and readable.
 - Zero AI markers: Do not use horizontal triple dashes (`---`), em dashes, or decorative ASCII comment banners.
 - Proof over claims: Render diagrams via `plantuml` CLI, test SQL with `EXPLAIN (ANALYZE, BUFFERS)`, and run scripts to verify output before claiming completion.
-- Architecture: Maintain a strict 3-tier setup (Streamlit UI -> FastAPI backend -> PostgreSQL + PostGIS and Neo4j).
+- Architecture: Maintain a strict 3-tier setup (Web UI -> FastAPI backend -> PostgreSQL + PostGIS and Neo4j).
 - Tooling: Use `uv` for Python environments and package management.
-- Authentic data: Ingest authentic datasets from LTA DataMall, Data.gov.sg, and OneMap. Use representative peak-hour sampling for large OD trip volumes.
+- Authentic data: Ingest all 10 authentic datasets from LTA DataMall, Data.gov.sg, and OneMap (including 990,590 hourly congestion logs and 7,183 covered linkway polygons).
 - Frontend Aesthetic: Adhere to the Technical Editorial Brutalism design system in DESIGN.md (2px border-radius, 2px solid ink borders #111827, white surface cards #FFFFFF on #F8F9FA paper, IBM Plex Sans & Mono typography, zero fuzzy drop shadows or decorative AI slop).

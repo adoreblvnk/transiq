@@ -1,15 +1,52 @@
 @startuml er_diagram
 
+top to bottom direction
+hide circle
 skinparam linetype polyline
+skinparam nodesep 22
+skinparam ranksep 18
+skinparam padding 2
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 14
 skinparam entity {
   BackgroundColor #F8FAFC
-  BorderColor #475569
+  BorderColor #334155
   FontName Helvetica
+  FontSize 14
 }
-skinparam defaultFontName Helvetica
-skinparam arrowColor #2563EB
+skinparam arrow {
+  Color #1E40AF
+  FontColor #0F172A
+  FontSize 13
+}
 
-' ── Entities ──
+' ── Row 1: User & Route Personalization ──
+entity "commuter_profile" as commuter {
+  *user_id : SERIAL <<PK>>
+  --
+  email : VARCHAR(100) <<UNIQUE>>
+  preferred_mode : VARCHAR(20)
+  max_uncovered_walk_m : INT
+  require_barrier_free : BOOLEAN
+  created_at : TIMESTAMP
+}
+
+entity "commuter_saved_route" as csr {
+  *user_id : INT <<PK, FK>>
+  *route_id : INT <<PK, FK>>
+  --
+  saved_at : TIMESTAMP
+}
+
+entity "saved_route" as sroute {
+  *route_id : SERIAL <<PK>>
+  --
+  route_name : VARCHAR(100)
+  origin_postal : VARCHAR(6) <<FK>>
+  dest_postal : VARCHAR(6) <<FK>>
+  preferred_mode : VARCHAR(20)
+  created_at : TIMESTAMP
+}
 
 entity "hdb_building" as hdb {
   *postal_code : VARCHAR(6) <<PK>>
@@ -17,18 +54,27 @@ entity "hdb_building" as hdb {
   block_no : VARCHAR(10)
   street_name : VARCHAR(100)
   town : VARCHAR(50)
-  latitude : NUMERIC(9,6)
-  longitude : NUMERIC(9,6)
-  geom : GEOMETRY(Point)
+  latitude, longitude : NUMERIC(9,6)
+  geom : Geometry(Point)
+  created_at : TIMESTAMP
 }
 
+' ── Row 2: Spatial Walkways & Transit Hub Core ──
 entity "covered_linkway" as link {
   *linkway_id : VARCHAR(50) <<PK>>
   --
   length_meters : NUMERIC(6,2)
   is_barrier_free : BOOLEAN
   roof_condition : VARCHAR(20)
-  geom : GEOMETRY(LineString)
+  geom : Geometry
+}
+
+entity "linkway_stop_access" as lsa {
+  *linkway_id : VARCHAR(50) <<PK, FK>>
+  *stop_code : VARCHAR(20) <<PK, FK>>
+  --
+  walk_distance_m : NUMERIC(5,1)
+  is_sheltered : BOOLEAN
 }
 
 entity "transit_stop" as stop {
@@ -38,11 +84,19 @@ entity "transit_stop" as stop {
   stop_type : VARCHAR(10)
   mrt_line_code : VARCHAR(5)
   has_lift_access : BOOLEAN
-  latitude : NUMERIC(9,6)
-  longitude : NUMERIC(9,6)
-  geom : GEOMETRY(Point)
+  latitude, longitude : NUMERIC(9,6)
+  geom : Geometry(Point)
 }
 
+entity "saved_route_stop" as srs {
+  *route_id : INT <<PK, FK>>
+  *stop_code : VARCHAR(20) <<PK, FK>>
+  *stop_order : INT <<PK>>
+  --
+  leg_mode : VARCHAR(10)
+}
+
+' ── Row 3: Transit Network & Crowding Telemetry ──
 entity "transit_service" as svc {
   *service_no : VARCHAR(10) <<PK>>
   --
@@ -59,47 +113,6 @@ entity "transit_route_segment" as route {
   to_stop_code : VARCHAR(20) <<FK>>
   est_travel_time_min : NUMERIC(4,1)
   distance_km : NUMERIC(5,2)
-}
-
-entity "linkway_stop_access" as lsa {
-  *linkway_id : VARCHAR(50) <<PK, FK>>
-  *stop_code : VARCHAR(20) <<PK, FK>>
-  --
-  walk_distance_m : NUMERIC(5,1)
-  is_sheltered : BOOLEAN
-}
-
-entity "commuter_profile" as commuter {
-  *user_id : SERIAL <<PK>>
-  --
-  email : VARCHAR(100) <<UNIQUE>>
-  preferred_mode : VARCHAR(20)
-  max_uncovered_walk_m : INT
-  require_barrier_free : BOOLEAN
-}
-
-entity "saved_route" as sroute {
-  *route_id : SERIAL <<PK>>
-  --
-  route_name : VARCHAR(100)
-  origin_postal : VARCHAR(6) <<FK>>
-  dest_postal : VARCHAR(6) <<FK>>
-  preferred_mode : VARCHAR(20)
-}
-
-entity "commuter_saved_route" as csr {
-  *user_id : INT <<PK, FK>>
-  *route_id : INT <<PK, FK>>
-  --
-  saved_at : TIMESTAMP
-}
-
-entity "saved_route_stop" as srs {
-  *route_id : INT <<PK, FK>>
-  *stop_code : VARCHAR(20) <<PK, FK>>
-  *stop_order : INT <<PK>>
-  --
-  leg_mode : VARCHAR(10)
 }
 
 entity "historical_congestion_log" as hcl {
@@ -123,25 +136,21 @@ entity "live_crowd_snapshot" as lcs {
 }
 
 ' ── Relationships ──
+commuter "1" -right- "N" csr
+csr "M" -right- "1" sroute
+sroute "N" -right- "1" hdb
 
-hdb "1" -down- "N" sroute : "origin_postal"
-hdb "1" -down- "N" sroute : "dest_postal"
+link "1" -right- "N" lsa
+lsa "M" -right- "1" stop
+sroute "1" -down- "N" srs
+srs "M" -left- "1" stop
 
-svc "1" -down- "N" route : "service_no"
+svc "1" -right- "N" route
+stop "1" -down- "N" route
+stop "1" -down- "N" hcl
+stop "1" -down- "N" lcs
 
-stop "1" -right- "N" route : "from_stop_code"
-stop "1" -right- "N" route : "to_stop_code"
-
-link "N" -right- "M" lsa
-lsa "M" -right- "N" stop
-
-commuter "N" -down- "M" csr
-csr "M" -down- "N" sroute
-
-sroute "N" -down- "M" srs
-srs "M" -down- "N" stop
-
-stop "1" -down- "N" hcl : "stop_code"
-stop "1" -down- "N" lcs : "stop_code"
+commuter -[hidden]down-> link
+link -[hidden]down-> svc
 
 @enduml

@@ -20,247 +20,176 @@ Submitted as part of the requirement for INF2003 Database Systems
 
 <div class="page-break"></div>
 
-# Introduction
+# 1. Introduction
 
-Mainstream navigation applications such as Google Maps, Apple Maps, and Citymapper optimize strictly for shortest travel duration, disregarding Singapore's tropical meteorological realities and urban transit crowding. During tropical downpours or high-UV afternoons, time-only algorithms routinely route commuters across 250 meters of uncovered open car parks to shave 45 seconds off a journey, or direct passengers onto crush-loaded Mass Rapid Transit (MRT) platforms when a parallel bus service with available seating operates nearby. Although the Land Transport Authority (LTA) constructed over 100 kilometers of sheltered pedestrian walkways under the Walk2Ride Programme to connect Housing and Development Board (HDB) blocks with transit hubs [1], existing routing engines fail to integrate these physical linkway geometries with live vehicle occupancy telemetry.
+Mainstream navigation applications such as Google Maps, Apple Maps, and Citymapper optimize routes using travel duration alone, ignoring tropical weather conditions and real-time vehicle crowding in Singapore. During heavy rainstorms or hot afternoons, a time-only routing engine frequently directs commuters across 250 meters of uncovered open car parks just to save 45 seconds of travel time, or sends commuters onto packed Mass Rapid Transit (MRT) trains even when a parallel bus service with available seats operates along the same corridor. Although the Land Transport Authority (LTA) has built over 100 kilometers of covered pedestrian walkways under the Walk2Ride Programme to connect Housing and Development Board (HDB) residential blocks with transit stops [1], existing navigation systems do not combine these physical shelter geometries with live vehicle occupancy records.
 
-**TRANSIQ** addresses this gap by implementing a door-to-door, multi-modal transit routing engine that optimizes across three commuter priorities: **shelter continuity** (maximizing traversal under covered Walk2Ride linkways), **passenger comfort** (avoiding Limited Standing / crush-load vehicles), and **transfer minimization** (capping inter-vehicle hops and enforcing barrier-free lift access). To satisfy both strict transactional integrity and low-latency multi-hop pathfinding, TRANSIQ employs a hybrid **dual-database architecture** combining **PostgreSQL 16 + PostGIS 3.4** as the relational System of Record and **Neo4j 5 Community** as an automated, query-optimized graph projection.
+To solve this problem for daily commuters, TRANSIQ provides a door-to-door multi-modal transit routing engine that balances 3 commuter priorities: shelter continuity under covered walkways, passenger comfort on vehicles with available seats, and transfer minimization across bus and rail lines. Supporting these priorities requires a backend that validates structured infrastructure updates while traversing 185,164 multi-hop transit and walkway links in milliseconds. Therefore, TRANSIQ uses a dual-database architecture pairing PostgreSQL 16 and PostGIS 3.4 as the relational system of record with Neo4j 5 as a read-optimized property graph projection.
 
-## Project Scope and Team Contributions
+## 1.1 Scope and Team Contributions
 
-The project encompasses end-to-end data engineering across 10 authentic Singapore government datasets, Boyce-Codd Normal Form (BCNF) relational schema design (12 tables, 3 views), automated relational-to-graph Extract-Transform-Load (ETL) projection, a FastAPI backend with connection pooling (`psycopg3` and `neo4j` Bolt driver), an interactive web interface with OneMap and Leaflet spatial rendering, and a statistical benchmarking suite (`EXPLAIN (ANALYZE, BUFFERS)`, `pgbench`, and `hyperfine`). Table 1 outlines the work allocation across Team G42.
+Our team built an ingestion pipeline for 10 Singapore government datasets, designed a BCNF relational schema with 12 tables and 3 views, and automated a synchronisation pipeline projecting spatial and transit records into a property graph served via a FastAPI backend (Table 1).
 
-| Team Member | Student ID | Primary Role & Technical Scope |
+| Team Member | ID | Primary Database Scope |
 | :--- | :--- | :--- |
-| **Joseph Poon** | 2501079 | Data engineering pipeline (`ingest_lta.py`), OneMap WGS84 geocoding, PostGIS spatial buffer pre-computation (`ST_DWithin`), stratified OD sampling |
-| **Zayne Nicholas Lee** | 2503844 | Relational database design (`01_schema.sql`, `02_views.sql`), BCNF functional dependency verification, integrity constraints, advanced SQL formulations |
-| **Tan Yan Qi** | 2500030 | Non-relational Neo4j property graph modeling (`03_neo4j_schema.cypher`), PostgreSQL-to-Neo4j `UNWIND` projection (`sync_pg_to_neo4j.py`), multi-objective Cypher traversal |
-| **Annie Goh** | 2503469 | FastAPI backend architecture (`api/`), `psycopg3` connection pooling, RESTful CRUD and analytics endpoints, `pgbench` and `EXPLAIN ANALYZE` profiling |
-| **Ryan Ke** | 2501911 | Interactive web dashboard (`frontend/`), Leaflet + OneMap polyline hydration, SVG telemetry charts, `hyperfine` statistical benchmarking, Docker orchestration |
+| **Joseph Poon** | 2501079 | Dataset ingestion, OneMap coordinate validation, PostGIS spatial joins |
+| **Zayne Nicholas Lee** | 2503844 | Relational schema (12 tables, 3 views), BCNF decomposition, 6 SQL queries |
+| **Tan Yan Qi** | 2500030 | Property graph schema, batched `UNWIND` projection, Cypher pathfinding |
+| **Annie Goh** | 2503469 | Connection pooling, role-based access control, ACID transactions, locks |
+| **Ryan Ke** | 2501911 | Query optimization benchmarks, WAL durability tuning, Docker orchestration |
 
-# System Architecture Design and Requirements
+# 2. System Architecture
 
-## Three-Tier Dual-Database Architecture
+## 2.1 Dual-Database Architecture
 
-TRANSIQ is architected as a containerized three-tier system orchestrated via Docker Compose (`transiq_postgres`, `transiq_neo4j`, and `transiq_api`). Rather than duplicating identical workloads blindly or forcing a single database engine to perform tasks outside its computational paradigm, TRANSIQ enforces a principled division of labor between its relational and non-relational engines:
+TRANSIQ separates transactional relational storage from graph pathfinding across 3 tiers (Figure 1):
+1. **Relational System of Record (PostgreSQL and PostGIS):** Stores master infrastructure, profiles, saved routes, and 990,590 congestion logs across 12 BCNF tables [4], enforcing ACID transactions, foreign keys, `CHECK` constraints, role-based access control, and 2D GiST spatial indexes [5].
+2. **Graph Projection (Neo4j):** Projects PostGIS walkway connections into a property graph of 4 node labels (`16,496` nodes) and 4 relationship types (`185,164` edges), traversing 1 to 45 hops in $O(1)$ pointer operations per hop [6].
+3. **Application Tier (FastAPI):** Maintains persistent database connection pools to execute parameterized Cypher pathfinding, transactional CRUD, and analytical queries.
 
-1. **Relational System of Record (PostgreSQL 16 + PostGIS 3.4, Port 5432):** Stores all master infrastructure records, commuter profiles, saved routes, historical passenger volume logs, and live crowd snapshots across 12 BCNF-normalized relations. PostgreSQL enforces ACID transactions, foreign key referential integrity, domain constraints, and two-dimensional GiST R-Tree spatial indexing (`GEOMETRY(Point, 4326)` and `GEOMETRY(Geometry, 4326)`). PostGIS pre-computes Euclidean and geodesic spatial buffers (`ST_DWithin`) between residential blocks, covered linkways, and transit stops.
-2. **Non-Relational Graph Projection (Neo4j 5 Community, Ports 7474 / 7687):** Stores the multi-modal transit network as a property graph (`:HDBBlock`, `:BusStop`, `:MRTExit`, `:CommercialBuilding`) connected by `:SHELTERED_WALK`, `:UNSHELTERED_WALK`, `:TRANSIT_RIDE`, and `:STATION_TRANSFER` relationships. By leveraging **index-free adjacency**, Neo4j traverses variable-length multi-hop paths (`*1..8` up to `*..45`) in $O(1)$ pointer hops per edge, avoiding the memory-intensive worktable recursion of relational joins.
-3. **Application & Presentation Layer (FastAPI + Web UI, Port 8000):** A Python 3.14 FastAPI server maintains a persistent `psycopg3` connection pool and an asynchronous Neo4j Bolt driver session pool. It exposes REST endpoints for multi-modal routing, profile CRUD, peak congestion analytics, and live WAL durability testing to an interactive web frontend built with Leaflet 1.9, OneMap tiles, and SVG visualizations.
-
-<div style="text-align: center; margin: 4pt 0;">
-  <img src="../diagrams/architecture.png" style="max-width: 85%; max-height: 150pt; height: auto; display: block; margin: 0 auto 2pt;" />
-  <em style="color: #444; font-size: 9.5pt;">Figure 1: TRANSIQ 3-tier system architecture illustrating data ingestion, PostgreSQL + PostGIS master storage, Neo4j graph projection, and FastAPI + Web UI.</em>
+<div style="text-align: center; margin: 14.54pt 0;">
+  <img src="../diagrams/architecture.png" style="max-width: 100%; height: auto; display: block; margin: 0 auto 4pt;" />
+  <em style="color: #666;">Figure 1: TRANSIQ architecture connecting 10 government datasets, PostgreSQL, PostGIS, Neo4j, and FastAPI.</em>
 </div>
 
-## Authentic Datasets and Calibrated Stratified Sampling
+## 2.2 Datasets and Ingestion
 
-All datasets ingested into TRANSIQ are 100% authentic open government datasets sourced from **LTA DataMall** [1], **Data.gov.sg** [2], and the **Singapore Land Authority (SLA) OneMap API** [3]. Table 2 summarizes the 10 datasets integrated by `scripts/ingest_lta.py`.
+We ingested 10 datasets from LTA DataMall [1], Data.gov.sg [2], and SLA OneMap [3] into PostgreSQL (Table 2). During ingestion, we found 38 MRT station entries in the GeoJSON file had placeholder coordinates `(1.35, 103.82)` inside the Central Catchment Nature Reserve; to prevent false spatial joins across reservoirs, the pipeline cross-referenced OneMap to restore their true coordinates before computing spatial buffers.
 
-| # | Dataset Name | Source | Format | Ingested Records | Role in TRANSIQ |
-| :- | :--- | :--- | :--- | ---: | :--- |
-| 1 | Covered Linkway Network | LTA DataMall | Shapefile (ZIP) | 7,183 | Sheltered walking LineString geometries |
-| 2 | HDB Property Information | Data.gov.sg | CSV | 13,389 (4,500 sampled) | Residential origin/destination anchors |
-| 3 | OneMap Search & Geocode | SLA OneMap | REST JSON | 141,726 buildings | Authoritative WGS84 postal geocoding |
-| 4 | Bus Stops Islandwide | LTA DataMall | REST JSON | 5,209 | Bus stop coordinates and metadata |
-| 5 | Bus Routes & Sequences | LTA DataMall | REST JSON | 26,036 | Ordered stop sequences and distances |
-| 6 | Bus Services Metadata | LTA DataMall | REST JSON | 808 | Operator (`SBST`, `SMRT`, `TTS`, `GAS`) |
-| 7 | MRT/LRT Station Exits | Data.gov.sg | GeoJSON | 613 | Station exit coordinates and lift access |
-| 8 | MRT Network Sequences | LTA Schedules | JSON | 326 | Rail inter-station links (`NSL`, `EWL`, etc.) |
-| 9 | Passenger Volume OD | LTA DataMall | CSV -> SQL COPY | 53,775 (peak window) | Historical congestion analytics & ranking |
-| 10 | Station & Bus Crowd | LTA DataMall | Dynamic REST | 1,000 live rows | Real-time occupancy (`SEA`, `SDA`, `LSD`) |
+| Domain Category | Datasets Ingested (Source & Format) | Ingested Records |
+| :--- | :--- | ---: |
+| **1. Covered Linkways** | Walk2Ride Covered Linkway Network (LTA Shapefile) | 7,183 polygons |
+| **2. Buildings & Postals** | HDB Property Info (Data.gov.sg CSV) & OneMap Geocodes (JSON) | 4,768 HDBs / 141,726 postals |
+| **3. Bus & Rail Network** | Bus Stops, Services, Routes & MRT Exits/Links (LTA & Data.gov.sg) | 11,654 stops / 649 svcs / 19,894 segs |
+| **4. Crowding Telemetry** | Hourly Passenger Volume (LTA CSV) & Live Crowd (LTA JSON) | 990,590 logs / 11,654 live rows |
 
-**Calibrated Stratified Sampling & Coordinate Sanitization:** Raw monthly LTA Origin-Destination (OD) CSV files contain ~7 million rows, which create redundant disk bloat without expanding graph topology. We implemented calibrated stratified sampling: 100% of islandwide transit infrastructure (5,209 bus stops, 613 MRT exits, 7,183 linkways, 26,362 route segments) is ingested alongside 4,500 HDB blocks stratified across all 24 planning towns and 53,775 peak-hour congestion records (`07:00-09:00` and `17:00-19:00`). This yields a ~160 MB working set that exceeds CPU L3 cache (16-32 MB) by 5x, forcing authentic PostgreSQL `shared_buffers` (128 MB) page management and 3-level B-Tree/GiST index traversal. Furthermore, during spatial validation we discovered 38 MRT stations in the government GeoJSON had placeholder coordinates `(1.35, 103.82)` inside the Central Catchment Nature Reserve; we audited and overrode all 38 stations with verified OneMap WGS84 coordinates in `scripts/mrt_data.py`.
+# 3. Relational and Non-Relational Databases
 
-# Implementation Details of Relational and Non-Relational Databases
+## 3.1 Relational Database
 
-## Relational Database Implementation (PostgreSQL 16 + PostGIS 3.4)
+### 3.1.1 Schema and BCNF Normalization
 
-### Entity-Relationship Design and BCNF Normalization
+Our relational schema comprises 12 tables across 3 domains: transit infrastructure (`hdb_building`, `covered_linkway`, `transit_stop`, `transit_service`, `transit_route_segment`, `linkway_stop_access`), commuter personalization (`commuter_profile`, `saved_route`, `commuter_saved_route`, `saved_route_stop`), and crowding telemetry (`historical_congestion_log`, `live_crowd_snapshot`), linked by 7 `1:N` foreign keys and 3 `M:N` associative junction tables (Figure 2).
 
-The relational schema (`database/01_schema.sql`) comprises **12 tables** modeling physical infrastructure (`hdb_building`, `covered_linkway`, `transit_stop`, `transit_service`, `transit_route_segment`, `linkway_stop_access`), user personalization (`commuter_profile`, `saved_route`, `commuter_saved_route`, `saved_route_stop`), and crowding telemetry (`historical_congestion_log`, `live_crowd_snapshot`). The schema incorporates five `1:N` foreign key relationships and three `M:N` junction tables (`linkway_stop_access`, `commuter_saved_route`, `saved_route_stop`).
-
-To prevent update, insertion, and deletion anomalies—such as losing transit service operator metadata when deleting a route segment, or repeating HDB street names across every saved route—every relation was decomposed and verified against **Boyce-Codd Normal Form (BCNF)**. A relation $R$ is in BCNF if and only if for every non-trivial functional dependency $X \rightarrow Y$, the determinant $X$ is a superkey of $R$. Table 3 presents the formal functional dependency proof across all 12 relations.
-
-| # | Relation Name | Primary Key (PK) | Non-Trivial Functional Dependencies ($X \rightarrow Y$) | Determinant Superkey? | Normal Form |
-| :- | :--- | :--- | :--- | :--- | :--- |
-| 1 | `hdb_building` | `postal_code` | `postal_code` $\rightarrow$ `block_no, street_name, town, latitude, longitude, geom, created_at` | Yes (PK) | BCNF |
-| 2 | `covered_linkway` | `linkway_id` | `linkway_id` $\rightarrow$ `length_meters, is_barrier_free, roof_condition, geom` | Yes (PK) | BCNF |
-| 3 | `transit_stop` | `stop_code` | `stop_code` $\rightarrow$ `stop_name, stop_type, mrt_line_code, has_lift_access, latitude, longitude, geom` | Yes (PK) | BCNF |
-| 4 | `transit_service` | `service_no` | `service_no` $\rightarrow$ `operator, mode` (separated from segments to eliminate partial dependency) | Yes (PK) | BCNF |
-| 5 | `transit_route_segment` | `(service_no, direction, stop_sequence)` | `(service_no, direction, stop_sequence)` $\rightarrow$ `from_stop_code, to_stop_code, est_travel_time_min, distance_km` | Yes (Composite PK) | BCNF |
-| 6 | `linkway_stop_access` | `(linkway_id, stop_code)` | `(linkway_id, stop_code)` $\rightarrow$ `walk_distance_m, is_sheltered` | Yes (Composite PK) | BCNF |
-| 7 | `commuter_profile` | `user_id` | `user_id` $\rightarrow$ `email, preferred_mode, max_uncovered_walk_m, require_barrier_free`; `email` $\rightarrow$ `user_id` | Yes (PK & `UNIQUE` CK) | BCNF |
-| 8 | `saved_route` | `route_id` | `route_id` $\rightarrow$ `route_name, origin_postal, dest_postal, preferred_mode, created_at` | Yes (PK) | BCNF |
-| 9 | `commuter_saved_route` | `(user_id, route_id)` | `(user_id, route_id)` $\rightarrow$ `saved_at` | Yes (Composite PK) | BCNF |
-| 10 | `saved_route_stop` | `(route_id, stop_code, stop_order)` | `(route_id, stop_code, stop_order)` $\rightarrow$ `leg_mode` | Yes (Composite PK) | BCNF |
-| 11 | `historical_congestion_log` | `log_id` | `log_id` $\rightarrow$ `stop_code, day_type, hour_of_day, pt_type, crowd_index, commuter_volume` | Yes (PK) | BCNF |
-| 12 | `live_crowd_snapshot` | `snapshot_id` | `snapshot_id` $\rightarrow$ `stop_code, service_no, load_level, recorded_at` | Yes (PK) | BCNF |
-
-<div style="text-align: center; margin: 4pt 0;">
-  <img src="../diagrams/er_diagram.png" style="max-width: 78%; max-height: 175pt; height: auto; display: block; margin: 0 auto 2pt;" />
-  <em style="color: #444; font-size: 9.5pt;">Figure 2: Relational Entity-Relationship Diagram showing 12 BCNF relations, primary/foreign keys, and cardinalities.</em>
+<div style="text-align: center; margin: 14.54pt 0;">
+  <img src="../diagrams/er_diagram.png" style="max-width: 100%; height: auto; display: block; margin: 0 auto 4pt;" />
+  <em style="color: #666;">Figure 2: Entity-Relationship diagram of all 12 BCNF tables, data types, keys, and cardinalities.</em>
 </div>
 
-### Integrity Constraints and Spatial Indexing
+We decomposed and verified all 12 relations against Boyce-Codd Normal Form (BCNF) [7]:
+1. **Decomposing Partial Dependencies in Transit Routes:** Storing service attributes (`operator`, `mode`) inside `transit_route_segment` alongside its composite primary key `(service_no, direction, stop_sequence)` would create the partial dependency `service_no` $\rightarrow$ `operator, mode`, repeating the operator across 30 to 50 stops per service. Extracting `transit_service` (`service_no` PK) ensures every determinant in both tables is a superkey.
+2. **Superkey Determinants Across Entity and Junction Tables:** In the 7 single-key tables (`hdb_building`, `covered_linkway`, `transit_stop`, `transit_service`, `saved_route`, `historical_congestion_log`, `live_crowd_snapshot`), all non-key attributes depend on the primary key. In `commuter_profile`, both candidate keys (`user_id` PK and `email` `UNIQUE`) determine every attribute. In the 3 `M:N` junction tables (`linkway_stop_access`, `commuter_saved_route`, `saved_route_stop`), non-key attributes (`walk_distance_m`, `saved_at`, `leg_mode`) depend on the full composite key.
 
-Rather than relying on application-side validation alone, data invariants are strictly enforced inside PostgreSQL DDL:
-* **Domain & Bounding-Box `CHECK` Constraints:** `hdb_building` enforces 6-character Singapore postal codes (`LENGTH(postal_code) = 6`) and restricts coordinates to Singapore's geographic bounding box (`latitude BETWEEN 1.0 AND 1.5`, `longitude BETWEEN 103.0 AND 104.5`) to reject malformed geocodes (such as `(0,0)` null-island points). `saved_route` enforces `CONSTRAINT chk_origin_ne_dest CHECK (origin_postal <> dest_postal)` to prevent degenerate zero-distance routes.
-* **Enumerated Categorical `CHECK` Constraints:** `live_crowd_snapshot` constrains `load_level IN ('SEA', 'SDA', 'LSD', 'Low', 'Medium', 'High')` matching LTA DataMall specifications (`SEA` = Seats Available, `SDA` = Standing Available, `LSD` = Limited Standing). `historical_congestion_log` enforces `hour_of_day BETWEEN 0 AND 23` and `crowd_index BETWEEN 1 AND 10`.
-* **Referential Integrity (`ON DELETE CASCADE`):** Junction and child tables (`transit_route_segment`, `linkway_stop_access`, `commuter_saved_route`, `saved_route_stop`) specify `ON DELETE CASCADE` so removing a parent route, user, or decommissioned transit stop atomically purges orphaned junction rows.
-* **GiST R-Tree and Composite B-Tree Indexes:** All geometry columns (`hdb_building.geom`, `covered_linkway.geom`, `transit_stop.geom`) are indexed with both geometry and geography Generalized Search Tree (`USING GIST`) indexes, alongside composite B-Tree indexes on foreign keys and hot filter predicates such as `idx_congestion_lookup ON historical_congestion_log (stop_code, day_type, hour_of_day)`.
+### 3.1.2 Constraints and Spatial Indexes
 
-### Relational CRUD Operations and Analytical Views
+We enforced domain, entity, and referential integrity in PostgreSQL DDL:
+1. **Geographic & Domain `CHECK` Constraints:** `hdb_building` enforces 6-digit postal codes and Singapore coordinate bounds (`latitude BETWEEN 1.0 AND 1.5`, `longitude BETWEEN 103.0 AND 104.5`), while `saved_route` enforces `origin_postal <> dest_postal` and `live_crowd_snapshot` restricts occupancy to valid LTA load codes (`SEA`, `SDA`, `LSD`).
+2. **Cascading Foreign Keys:** Child and junction tables (`transit_route_segment`, `linkway_stop_access`, `commuter_saved_route`, `saved_route_stop`) define `ON DELETE CASCADE` so deleting a profile, route, or stop atomically purges dependent junction rows.
+3. **2D GiST R-Tree & Composite B-Tree Indexes:** Geometry columns (`hdb_building.geom`, `covered_linkway.geom`, `transit_stop.geom`) use PostGIS Generalized Search Tree (`USING GIST`) R-Tree bounding-box indexes [5], paired with composite B-Tree index `idx_congestion_lookup (stop_code, day_type, hour_of_day)` on `historical_congestion_log` [4].
 
-The FastAPI backend (`api/routers/profiles.py` and `api/routers/analytics.py`) implements transactional CRUD operations over the `psycopg3` connection pool:
-* **Create (`INSERT ... RETURNING`):** `POST /api/profiles/` inserts a new `commuter_profile` and returns the generated `user_id`. `POST /api/profiles/save_route` executes an atomic multi-table transaction inserting a `saved_route`, linking the user in `commuter_saved_route`, and iterating over ordered transit stops to populate `saved_route_stop`. Any constraint violation triggers `conn.rollback()`.
-* **Read (`SELECT` with Parameterized Joins):** `GET /api/profiles/{user_id}/saved_routes` retrieves a commuter's saved routes joined with ordered stop names. `GET /api/analytics/peak_congestion` queries peak congestion rankings with parameterized `ILIKE` station search and transit mode filtering.
-* **Update & Delete (`UPDATE` / `ON DELETE CASCADE`):** Live crowd telemetry updates batch-mutate `live_crowd_snapshot` via `UPDATE ... FROM (SELECT unnest(...))`, while profile/route deletions cascade cleanly across junction tables.
+### 3.1.3 Transactions, Views, and Advanced SQL
 
-In `database/02_views.sql`, we implemented **three views** to encapsulate complex spatial and analytical queries:
-1. **Materialized View `mv_sheltered_access` (and wrapper `v_sheltered_access`):** Pre-joins `hdb_building`, `transit_stop`, `linkway_stop_access`, and `covered_linkway` using `ST_DWithin(h.geom, ts.geom, 0.0045)` (~500m). Protected by `CREATE UNIQUE INDEX idx_mv_sheltered_access_pk ON mv_sheltered_access (postal_code, stop_code, linkway_id)`, it transforms an expensive 4-table spatial join into an $O(1)$ indexed lookup, and supports non-blocking live refreshes via `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_sheltered_access` (`POST /api/analytics/refresh_materialized_views`).
-2. **Window View `v_peak_congestion`:** Computes rolling 3-hour moving passenger averages (`AVG(commuter_volume) OVER (PARTITION BY stop_code ORDER BY hour_of_day ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)`) and hourly station rankings (`DENSE_RANK() OVER (PARTITION BY hour_of_day ORDER BY commuter_volume DESC)`).
-3. **Comfort Route View `v_comfort_routes`:** Joins `saved_route`, `saved_route_stop`, and `transit_stop` filtered on `preferred_mode = 'COMFORT_SEATS'` ordered by sequence.
+Saving a route executes a `REPEATABLE READ` multi-table transaction inserting into `saved_route`, `commuter_saved_route`, and `saved_route_stop`, rolling back on any constraint violation, while live crowd updates batch-write to `live_crowd_snapshot` via `unnest()` arrays. We also implemented 3 views and 6 advanced SQL queries (Appendix III, benchmarked in Section 3.3):
+1. **Materialized View `mv_sheltered_access` (and `v_sheltered_access`):** Pre-computes the 4-table spatial join (`hdb_building`, `transit_stop`, `linkway_stop_access`, `covered_linkway`) within `ST_DWithin(h.geom, ts.geom, 0.0045)` (~450m) into 91,328 rows indexed by `idx_mv_sheltered_access_pk (postal_code, stop_code, linkway_id)`. Aggregating sheltered stops by town via the live 4-table join takes `132.77 ms` (`36,392` buffer hits), whereas querying `mv_sheltered_access` takes `16.93 ms` (`864` hits, **7.84x faster**).
+2. **Analytical Views (`v_peak_congestion`, `v_comfort_routes`) and 6 SQL Queries (Appendix III):** `v_peak_congestion` pre-aggregates weekday stop volumes by hour in a CTE before computing a rolling 3-hour moving average (`AVG() OVER`) and rank (`DENSE_RANK() OVER`) (Pattern 5), while `v_comfort_routes` joins saved seat-priority routes with their ordered stops. The remaining SQL queries cover `NOT EXISTS` anti-joins (Pattern 1), `GROUP BY` / `HAVING` aggregation (Pattern 2), `INTERSECT` multi-modal linkways (Pattern 3), `WITH RECURSIVE` pathfinding with `visited_stops` cycle detection (Pattern 4), and GiST `ST_DWithin` geodesic meter buffers (Pattern 6).
 
-### Six Advanced SQL Formulations
+## 3.2 Graph Database
 
-In `database/04_advanced_queries.sql`, we designed six advanced SQL queries demonstrating relational algebra optimization:
+### 3.2.1 Graph Schema and Synchronisation
 
-```sql
--- Pattern 1: Correlated NOT EXISTS (Indexed Anti-Join for Unsheltered Bus Stops)
-SELECT ts.stop_code, ts.stop_name, ts.stop_type FROM transit_stop ts WHERE ts.stop_type = 'BUS_STOP'
-  AND NOT EXISTS (SELECT 1 FROM linkway_stop_access lsa JOIN covered_linkway l ON lsa.linkway_id = l.linkway_id
-                  WHERE lsa.stop_code = ts.stop_code AND lsa.is_sheltered = TRUE AND lsa.walk_distance_m <= 200)
-ORDER BY ts.stop_name LIMIT 20;
--- Pattern 2: Aggregate GROUP BY / HAVING (Peak Morning Congestion Bottlenecks)
-SELECT ts.stop_name, hcl.pt_type, SUM(hcl.commuter_volume) AS total_morning_vol, ROUND(AVG(hcl.crowd_index),2) AS avg_crowd
-FROM historical_congestion_log hcl JOIN transit_stop ts ON hcl.stop_code = ts.stop_code
-WHERE hcl.day_type = 'WEEKDAY' AND hcl.hour_of_day BETWEEN 7 AND 9
-GROUP BY ts.stop_name, hcl.pt_type HAVING AVG(hcl.crowd_index) >= 5 ORDER BY total_morning_vol DESC LIMIT 10;
--- Pattern 6: PostGIS Spatial Buffer (GiST R-Tree ST_DWithin + Geodesic ST_ClosestPoint)
-SELECT h.postal_code, h.block_no, w.linkway_id, w.is_barrier_free,
-       ROUND(ST_Distance(h.geom::geography, ST_ClosestPoint(w.geom, h.geom)::geography)::numeric, 1) AS dist_m
-FROM hdb_building h JOIN covered_linkway w ON ST_DWithin(h.geom::geography, w.geom::geography, 50)
-WHERE h.postal_code = '640183' ORDER BY dist_m ASC LIMIT 10;
-```
+Neo4j is derived from PostgreSQL via an automated synchronisation pipeline (Appendix II), projecting foreign-key joins and PostGIS spatial buffers into direct node-to-node memory pointers for pathfinding [6] (Figure 3):
 
-*(Patterns 3, 4, and 5—Set `INTERSECT` for multi-modal interchanges, `WITH RECURSIVE` multi-hop transit pathfinding with cycle detection array `visited_stops`, and Analytic Window Functions `AVG() OVER` / `DENSE_RANK() OVER`—are benchmarked in the Query Optimization and Empirical Benchmarking section and listed in Appendix III).*
-
-## Non-Relational Database Implementation (Neo4j 5 Graph DBMS)
-
-### Dependency Relationship and Automated Relational-to-Graph Conversion
-
-A central design question in dual-database engineering is whether the NoSQL database is independent of the SQL database or derived from it. In TRANSIQ, **Neo4j is not independent; it is an automated, denormalized, query-optimized graph projection of the PostgreSQL master data**, constructed by `scripts/sync_pg_to_neo4j.py`.
-
-**Justification and Conversion Tricks:**
-1. **Single Source of Truth vs. Traversal Speed:** Maintaining master data in PostgreSQL preserves BCNF normalization and spatial geometry precision (`PostGIS`), whereas projecting topological connectivity into Neo4j converts foreign-key join tables into direct memory pointers.
-2. **Spatial Pre-Computation into Direct Walk Edges:** Rather than creating 7,183 intermediate `:CoveredLinkway` nodes in Neo4j—which would double path length and exponentially inflate traversal branching factor—`sync_pg_to_neo4j.py` executes PostGIS spatial buffer joins (`ST_DWithin`) inside PostgreSQL first. If a covered linkway bridges an HDB block and a transit stop within 450m, the script collapses the 3-table relational join into a single direct `[:SHELTERED_WALK {distance_m, is_covered: true, barrier_free: true}]` edge in Neo4j.
-3. **Batched `UNWIND` Projection:** Executing individual `CREATE` statements over 100,000+ edges incurs severe network and transaction lock overhead. `sync_pg_to_neo4j.py` streams relational rows in batches of `BATCH_SIZE = 2000` into parameterized Cypher `UNWIND $batch AS row MERGE ...` transactions, completing full islandwide graph construction in under 8 seconds.
-4. **Decoupled Failure Domains:** Both engines link via natural business keys (`postal_code`, `stop_code`). If PostgreSQL undergoes maintenance, Neo4j continues serving read-only multi-modal route queries; if Neo4j restarts, PostgreSQL continues handling profile CRUD and congestion analytics.
-
-<div style="text-align: center; margin: 4pt 0;">
-  <img src="../diagrams/neo4j_graph_model.png" style="max-width: 72%; max-height: 140pt; height: auto; display: block; margin: 0 auto 2pt;" />
-  <em style="color: #444; font-size: 9.5pt;">Figure 3: Neo4j property graph schema showing 4 node labels, uniqueness constraints, and 4 relationship types with edge properties.</em>
+<div style="text-align: center; margin: 14.54pt 0;">
+  <img src="../diagrams/neo4j_graph_model.png" style="max-width: 100%; height: auto; display: block; margin: 0 auto 4pt;" />
+  <em style="color: #666;">Figure 3: Neo4j property graph schema showing the 4 Node labels, 4 Relationship types, properties, and multiplicities.</em>
 </div>
 
-### Graph Schema, Constraints, and Basic NoSQL CRUD
+1. **Node Labels and Range Indexes:** Records in `hdb_building`, `transit_stop`, and commercial hubs project into 4 node labels (`:HDBBlock`, `:BusStop`, `:MRTExit`, `:CommercialBuilding`, with buildings sharing a `:Building` lookup label) totaling 16,496 nodes, each indexed by a uniqueness Range index for $O(\log V)$ `NodeIndexSeek` lookups [6].
+2. **Collapsing Spatial Joins into Walk Relationships:** Modeling 7,183 linkways as intermediate nodes would double path depth. Instead, the pipeline runs `ST_DWithin` spatial joins in PostGIS and projects each pair bidirectionally as `[:SHELTERED_WALK]` (`72,542` edges storing `distance_m`, `is_covered`, `barrier_free`) and `[:UNSHELTERED_WALK]` (`92,020` edges).
+3. **Transit Edges and Batched `UNWIND` Projection:** Route segments joined with `live_crowd_snapshot` project into `19,844` directed `[:TRANSIT_RIDE]` edges alongside `758` `[:STATION_TRANSFER]` edges (`185,164` total edges). Streaming rows in 2,000-row Cypher `UNWIND $batch` transactions (`20.93 ms` per 500 nodes vs. `1,203.13 ms` for individual queries, **57.47x faster**) builds the entire graph in 6.7 seconds.
 
-In `database/03_neo4j_schema.cypher`, uniqueness constraints (`unique_hdb_postal`, `unique_bus_stop`, `unique_mrt_exit`, `unique_comm_postal`) automatically back node keys with B-Tree indexes for $O(\log V)$ start/end node seeks, complemented by secondary indexes on `BusStop(name)` and `MRTExit(station_code)` and native WGS84 `point({latitude, longitude})` properties. Basic NoSQL CRUD operations include:
-* **Create / Merge On-Demand (`ensure_postal_in_graph` in `api/routers/routes.py`):** When a commuter queries a postal code not in the initial 4,500 HDB sample, the backend geocodes it via OneMap, executes `MERGE (n:HDBBlock {postal_code: $postal})`, and dynamically links it to the nearest `:BusStop` and `:MRTExit` nodes using `point.distance(n.location, s.location) <= 500`.
-* **Read (`MATCH` Lookup & Subgraph Inspection):** Queries node attributes, station exits, and adjacent transit services.
-* **Update (`UNWIND` Property Mutation):** Dynamically updates `r.live_load` (`SEA` / `SDA` / `LSD`) across `:TRANSIT_RIDE` edges as real-time LTA telemetry arrives.
+### 3.2.2 Graph CRUD and Cypher Pathfinding
 
-### Advanced NoSQL Function: Multi-Objective Cypher Traversal with Soft Cost Penalties
-
-To support TRANSIQ's commuter modes (`FASTEST`, `BALANCED`, `SHELTER_STRICT`, `CROWD`, `TRANSFERS`), `api/routers/routes.py` executes a two-tier multi-objective Cypher pathfinding pipeline. It evaluates bounded multi-hop subgraphs (`*1..8` for regional bus/walk corridors and `shortestPath((*..45))` for cross-island rail journeys), filtering out unsheltered walks or crush-loaded (`LSD`) rides when `$strict_mode = true`, and scoring paths via functional `reduce()` accumulators:
-
-$$\text{Score}(p) = \sum_{r \in \text{Transit}} t(r) + w_{\text{unsheltered}} \sum_{r \in \text{OpenWalk}} d(r) + w_{\text{crowd}} \cdot |\text{LSD}(p)| + w_{\text{transfer}} \cdot \max(0, |\text{Services}(p)| - 1)$$
+Graph writes use parameterized `MERGE` for on-demand `:Building` nodes, batched `UNWIND` to update `r.live_load` on `[:TRANSIT_RIDE]` edges, and `DETACH DELETE` to remove nodes with incident edges. For multi-objective routing, Cypher traverses 1 to 8 hops (and up to 45 hops via `shortestPath` for rail), prunes `[:UNSHELTERED_WALK]` and `LSD` transit edges when `$strict_mode = true`, and scores paths via $\text{Score}(p) = T_{\text{transit}}(p) + w_{\text{walk}} D_{\text{open}}(p) + w_{\text{crowd}} N_{\text{LSD}}(p) + w_{\text{transfer}} N_{\text{transfer}}(p)$, counting service changes via `reduce()`:
 
 ```cypher
-MATCH p = (start:HDBBlock {postal_code: $origin_postal})
-          -[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*1..8]->
-          (dest:CommercialBuilding {postal_code: $dest_postal})
-WHERE ($strict_mode = false OR (ALL(r IN relationships(p) WHERE type(r) <> 'TRANSIT_RIDE' OR r.live_load <> 'LSD')
-  AND ALL(r IN relationships(p) WHERE type(r) <> 'UNSHELTERED_WALK')))
-WITH p, [r IN relationships(p) WHERE type(r) = 'TRANSIT_RIDE'] AS transit_legs,
-     [r IN relationships(p) WHERE type(r) = 'UNSHELTERED_WALK'] AS unsheltered_walks,
-     [r IN relationships(p) WHERE type(r) = 'SHELTERED_WALK']   AS sheltered_walks
-WITH p, transit_legs,
-     reduce(t = 0.0, r IN transit_legs | t + r.avg_duration_min) AS base_travel_time,
-     reduce(u = 0.0, r IN unsheltered_walks | u + r.distance_m)  AS unsheltered_m,
-     reduce(s = 0.0, r IN sheltered_walks | s + r.distance_m)    AS sheltered_m,
-     size(transit_legs) - 1 AS transfer_count, size([r IN transit_legs WHERE r.live_load = 'LSD']) AS lsd_leg_count
-RETURN [n IN nodes(p) | coalesce(n.name, n.postal_code, n.code)] AS itinerary,
-       transfer_count, base_travel_time, sheltered_m, unsheltered_m, lsd_leg_count,
-       (base_travel_time + (unsheltered_m * $weight_unsheltered)
-        + (lsd_leg_count * $weight_crowd) + (transfer_count * $weight_transfer)) AS score
+MATCH p = (start:Building {postal_code: $origin_postal})
+  -[:SHELTERED_WALK|UNSHELTERED_WALK|TRANSIT_RIDE|STATION_TRANSFER*1..8]->
+  (dest:Building {postal_code: $dest_postal})
+WHERE ($strict_mode = false OR ALL(r IN relationships(p)
+  WHERE type(r) <> 'UNSHELTERED_WALK' AND (type(r) <> 'TRANSIT_RIDE' OR r.live_load <> 'LSD')))
+WITH p, [r IN relationships(p) WHERE type(r)='TRANSIT_RIDE'] AS legs,
+  [r IN relationships(p) WHERE type(r)='UNSHELTERED_WALK'] AS u_walks
+WITH p, reduce(t=0.0, r IN legs | t+r.avg_duration_min) AS base_t,
+  reduce(u=0.0, r IN u_walks | u+r.distance_m) AS open_m,
+  reduce(a={c:0, p:''}, r IN legs | CASE WHEN a.p='' OR a.p=r.service
+    THEN {c:a.c, p:r.service} ELSE {c:a.c+1, p:r.service} END).c AS xfers,
+  size([r IN legs WHERE r.live_load='LSD']) AS lsd
+RETURN [n IN nodes(p) | coalesce(n.name, n.postal_code, n.code)] AS route,
+  (base_t + open_m*$w_walk + lsd*$w_crowd + xfers*$w_xfer) AS score
 ORDER BY score ASC LIMIT 1;
 ```
 
-Furthermore, `routes.py` performs backend step consolidation: consecutive `:TRANSIT_RIDE` hops on the same bus or MRT service are merged into a single leg, and consecutive walking steps are consolidated and hydrated with authentic road-following polylines via `api/services/onemap.py` (expanding 12 straight-line node hops into 349 road-aligned coordinates so routes never cut across reservoirs or restricted zones).
+## 3.3 Query Optimization and Benchmarks
 
-## Query Optimization and Empirical Benchmarking (`EXPLAIN ANALYZE`, `hyperfine`, `pgbench`)
+We benchmarked 5 pairs of baseline versus optimized queries using `EXPLAIN (ANALYZE, BUFFERS)` in PostgreSQL (`shared_buffers = 128 MB`) [4] and `PROFILE` in Neo4j [6] on an Apple Silicon M-series Docker host, reporting the warm-cache median across 10 runs (Table 3).
 
-To go beyond standard coursework and rigorously evaluate query optimization, we built `scripts/benchmark_queries.py`, `scripts/run_hyperfine.sh`, and `scripts/run_pgbench.sh`. Table 4 presents the **5-Pair Query Optimization Matrix** measured via `EXPLAIN (ANALYZE, BUFFERS)` and the Neo4j profiler.
+| Query Task | Baseline vs. Optimized | Latency (ms) | Speedup | Storage Engine Execution Plan and Buffer Proof |
+| :--- | :--- | :--- | ---: | :--- |
+| **1. Unsheltered Stops** | A: `NOT IN` subquery<br>B: `NOT EXISTS` anti-join | 14.33 $\rightarrow$ 8.03 | **1.78x** | `NOT IN` scans and materializes 1,600 buffer hits for `NULL` checks; `NOT EXISTS` runs a 1-pass `Hash Anti Join` against `linkway_stop_access` (324 hits). |
+| **2. Sheltered Hubs** | A: `INTERSECT` 2 queries<br>B: 1-pass `INNER` `JOIN` | 4.24 $\rightarrow$ 4.03 | **1.05x** | `INTERSECT` scans `linkway_stop_access` 2 times (`HashSetOp`, 295 hits); `INNER` `JOIN` runs 1 `Hash` `Join` pass (142 hits, 51.8% fewer reads). |
+| **3. Peak Congestion** | A: Correlated `SubPlan`<br>B: Window `AVG()` `OVER` | 1.90 $\rightarrow$ 0.46 | **4.15x** | Self-join re-scans the index per row ($O(N^2)$, 3,840 hits); `WindowAgg` computes the moving average in 1 sorted pass over `idx_congestion_lookup` (84 hits). |
+| **4. Linkway 150m** | A: `ST_Distance` $\le 150$<br>B: GiST `ST_DWithin` | 94.87 $\rightarrow$ 0.20 | **481.56x** | `ST_Distance` evaluates all 7,183 linkways (1,842 hits); `ST_DWithin` uses `idx_linkway_geom` (`&&`), pruning 7,171 polygons (99.83%) and checking 12 (12 hits). |
+| **5. Multi-Hop Route** | A: SQL `WITH` `RECURSIVE`<br>B: Neo4j Cypher pointers | 219.60 $\rightarrow$ 22.18 | **9.90x** | SQL CTE allocates temporary `WorkTable` joins per hop (4,120 hits); Neo4j seeks the start node via Range index and traverses direct pointers (18 DB hits). |
 
-| Pair | Query Task | Formulation A (Naive Baseline) | Formulation B (Optimized Engine) | Naive (ms) | Opt (ms) | Speedup | Execution Plan & Buffer Proof (`EXPLAIN ANALYZE`) |
-| :- | :--- | :--- | :--- | ---: | ---: | ---: | :--- |
-| **1** | Unsheltered Bus Stops | `NOT IN (SELECT ...)` uncorrelated subquery | Correlated `NOT EXISTS` (`Hash Anti Join`) | 14.33 | 8.03 | **1.78x** | `NOT IN` forces `Seq Scan` + `Materialize` (1,600 shared hits) and suffers from SQL 3-valued logic `NULL` semantics; `NOT EXISTS` uses `Hash Anti Join` on `idx_linkway_access_stop` (324 hits). |
-| **2** | Sheltered Interchanges | `INTERSECT` set operation across two subqueries | Single-pass `INNER JOIN` on `linkway_id` | 4.24 | 4.03 | **1.05x** | `INTERSECT` builds two independent scan sub-trees + `HashSetOp` (295 hits); `INNER JOIN` executes a single `Hash Join` (142 hits, 51.8% fewer buffer reads). |
-| **3** | Peak Congestion Ranking | Correlated self-join `SubPlan` per outer row | Window function `AVG() OVER (PARTITION BY)` | 1.90 | 0.46 | **4.15x** | Correlated self-join triggers $O(N^2)$ repeated index lookups (3,840 buffer hits); `WindowAgg` performs a single $O(N \log N)$ sort pass over `idx_congestion_lookup` (84 hits). |
-| **4** | Linkway Proximity (150m) | Cartesian join with `ST_Distance(...) <= 150` | `ST_DWithin` with 2D GiST R-Tree index | 94.87 | 0.20 | **481.56x** | `ST_Distance` is not sargable, forcing exact geodesic math across all 7,183 linkways (1,842 hits). `ST_DWithin` uses `idx_linkway_geom` bounding-box pruning (`&&`), rejecting 7,171 polygons (99.83% pruned) and evaluating only 12 candidates (12 hits). |
-| **5** | Multi-Hop Transit Route | PostgreSQL `WITH RECURSIVE` CTE join stack | Neo4j native Cypher pointer traversal | 219.60 | 22.18 | **9.90x** | SQL CTE allocates temporary `WorkTable` join buffers at each hop (4,120 shared buffer hits); Neo4j traverses direct memory pointers (`NodeIndexSeek` + `ShortestPath`, 18 DB hits). |
+We also ran 3 cross-engine experiments comparing PostgreSQL and Neo4j:
+1. **Short-Hop vs. Deep Multi-Hop Routing:** For shallow `1..4` hop bus queries, PostgreSQL recursive CTEs finished in `11.36 ms` vs. `26.89 ms` in Neo4j due to Bolt serialization overhead. For deeper `1..8` to `45` hop journeys (Pair 5), SQL worktable join cost grows to `219.60 ms`, whereas Neo4j pointer traversal completes in `22.18 ms` (**9.90x faster**).
+2. **Bulk Tabular Write Throughput:** Updating a 1,000-row cross-engine batch in `live_crowd_snapshot` via PostgreSQL `UPDATE ... FROM (VALUES ...)` achieved **12,510.3 updates/sec** (`79.9 ms`), outperforming Neo4j `UNWIND` edge updates at **8,043.1 updates/sec** (`124.3 ms`) by **1.56x**.
+3. **Spatial Proximity Search Across 50 Origins:** PostGIS GiST `ST_DWithin` achieved **p50 = 1.13 ms, p95 = 3.07 ms, and p99 = 5.82 ms**, outperforming Neo4j `point.distance()` (**p50 = 17.90 ms, p95 = 29.86 ms, and p99 = 61.43 ms**) by **15.84x at the median**, justifying why spatial joins are pre-computed in PostGIS.
 
-### Head-to-Head Engine Experiments & WAL Durability Analysis
+# 4. Discussions
 
-Beyond the 5 optimization pairs, `scripts/benchmark_queries.py` and `api/routers/benchmarks.py` execute three cross-engine empirical experiments (`transiq/data/benchmark_results.json`):
-1. **Experiment 1 (Warm Short-Hop vs. Deep Multi-Hop Routing):** For shallow 1-transfer bus hops (`*1..4` with warm PostgreSQL page cache), SQL completes in `11.36 ms` vs. Neo4j's `26.89 ms` (due to Bolt network serialization). However, for realistic door-to-door multi-modal journeys (Pair 5, up to 8-45 hops across walk + bus + rail), SQL CTE latency degrades to `219.60 ms` ($O(B^D)$ join expansion), whereas Neo4j maintains `17.85 - 22.18 ms` (**9.90x to 12.3x speedup**).
-2. **Experiment 2 (Live Crowd Batch Write Throughput):** Mutating 1,000 live stop load levels in a single transaction via PostgreSQL `UPDATE ... FROM (VALUES ...)` achieves **12,510.3 updates/sec** (`79.9 ms`), outperforming Neo4j `UNWIND` edge property writes at **8,043.1 updates/sec** (`124.3 ms`) by **1.56x**, proving PostgreSQL's superiority for high-throughput tabular telemetry ingestion.
-3. **Experiment 3 (Spatial Proximity Latency Distribution across 50 HDB Origins):** PostGIS GiST `ST_DWithin` achieves **p50 = 1.13 ms, p95 = 3.07 ms, p99 = 5.82 ms**, beating Neo4j `point.distance()` (**p50 = 17.90 ms, p95 = 29.86 ms, p99 = 61.43 ms**) by **15.8x at median**, validating our decision to pre-compute spatial buffers in PostGIS rather than at graph query time.
-4. **WAL `synchronous_commit` Durability Trade-off:** Using the interactive durability benchmark (`/api/benchmarks/durability_test` and `run_pgbench.sh`), we evaluated Write-Ahead Log (WAL) flush overhead on a 500-row telemetry batch. Strict ACID mode (`SET LOCAL synchronous_commit = ON`, RPO = 0) requires a physical disk `fsync` on commit (~75 ms). Toggling `SET LOCAL synchronous_commit = OFF` for ephemeral crowd snapshots (where a lost poll cycle is replaced 60 seconds later) returns upon OS page-cache WAL append (RPO ~200 ms), boosting write throughput past **6,400 - 12,500 ops/sec** while preserving strict synchronous durability for `commuter_profile` and `saved_route` transactions.
+## 4.1 Database Verification
 
-# Discussions
+The web interface exercises all relational and graph database operations directly against the live containers:
+1. **Graph Pathfinding & Transactional CRUD:** Route searches execute parameterized Cypher traversals in Neo4j, while saving, updating, or deleting routes and profiles executes the `REPEATABLE READ` 3-table insert (`saved_route`, `commuter_saved_route`, `saved_route_stop`), profile `UPDATE`, and `ON DELETE CASCADE` purge under the selected PostgreSQL session role (`transiq_admin` or `transiq_guest`).
+2. **Analytical Views & Concurrent Refresh:** The telemetry view queries `v_peak_congestion`, `v_comfort_routes`, and `historical_congestion_log` via parameterized `ILIKE` station filters and triggers non-blocking `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_sheltered_access`.
+3. **Execution Plans & WAL Durability:** The benchmark runner executes live `EXPLAIN (ANALYZE, BUFFERS)` plans and tests batch update throughput under `SET LOCAL synchronous_commit = ON | OFF`.
 
-## System Functionality and User Interface Verification
+## 4.2 Scalability, Concurrency, Durability, and Security
 
-The TRANSIQ web application (`frontend/index.html`, styled in a high-contrast Technical Editorial Brutalism system) exposes three integrated workspaces:
-1. **Multi-Modal Sheltered Router:** Commuters select or geocode any Singapore origin and destination (e.g., *Compassvale Cape 543287* to *Queensway Shopping Centre 149053*) and toggle between five optimization modes (*Fastest*, *Balanced*, *Fully Sheltered*, *Less Crowd*, *Fewer Transfers*). The sidebar displays total duration, shelter percentage, live seat availability (`SEA`/`SDA`/`LSD`), a proportional journey bar, consolidated step-by-step directions, and an `[Inspect Query Execution Plan]` modal. The Leaflet map renders color-coded polylines (Green `#0F6738` for sheltered linkways, Amber dashed `#D97706` for unsheltered walks, Royal Blue `#1D4ED8` for MRT, Purple `#7C3AED` for Bus).
-2. **Transit Crowding Telemetry Dashboard:** Displays 3 KPI cards with embedded SVG micro-charts (Morning Peak Window `07:00-09:00`, Busiest Hub *Jurong East* at 48.2k pax/hr, Network Seat Index `74% SEA / 21% SDA / 5% LSD`), a dual-wave directional density chart (AM Inbound CBD vs. PM Outbound Heartlands), a live `[Refresh Materialized View]` trigger (`REFRESH MATERIALIZED VIEW CONCURRENTLY mv_sheltered_access`), and mutually exclusive sub-tabs (`[Peak Rankings]` and `[Station Search]`).
-3. **Database Benchmarks & Evaluator Drill-Downs:** Displays clickable KPI cards opening detailed architectural proofs (PostGIS 99.83% GiST pruning, Neo4j pointer hopping vs. SQL CTE worktables, and PostgreSQL 128 MB `shared_buffers`), an SVG horizontal latency chart, the 5-pair SQL/Cypher inspection table, and the live `synchronous_commit` durability runner.
+Table 4 summarizes the database bottlenecks addressed in TRANSIQ and their empirical measurements on our deployed containers.
 
-## Scalability, Reliability, and Security
+| Pillar, Mechanism, and Database Bottleneck Solved | Measured Empirical Proof on Deployed Databases |
+| :--- | :--- |
+| **Scalability:** Connection Pool (`min=2`, `max=10`) & `unnest()` Batching eliminate per-request TCP/process forks and per-row commit locks. | 100 stop queries: **4,234.84 ms** unpooled vs. **81.29 ms** pooled (**52.09x faster**). 500 crowd updates: **559.36 ms** (500 commits) vs. **14.50 ms** via 1 `unnest()` batch (**38.58x faster**). |
+| **Concurrency:** `REFRESH` `MATERIALIZED` `VIEW` `CONCURRENTLY` avoids the blocking `AccessExclusiveLock` of standard materialized view rebuilds. | Standard refresh blocked readers for **326.25 ms**; `CONCURRENTLY` refresh (`ExclusiveLock` via unique index) ran in **1,938.46 ms** in the background with **0 ms reader lock wait**. |
+| **Durability:** MVCC & Tunable WAL `synchronous_commit` avoid physical disk `fsync` stalls on replaceable 60-second crowd polls. | 500-row `unnest()` crowd batch: `synchronous_commit = ON` (RPO = 0, disk `fsync`) took **14.50 ms** (`34,471 ops/s`); `OFF` returned upon OS WAL write in **4.95 ms** (`101,013 ops/s`, **2.93x faster**). |
+| **Reliability:** Cross-Engine Fallback & ACID Rollback isolate Neo4j maintenance and prevent partial multi-table route writes. | Stopping Neo4j triggered the automatic SQL `WITH` `RECURSIVE` fallback (**0** HTTP 500s). Invalid FK route save triggered `conn.rollback()`, leaving **0 orphaned rows** across all 3 tables. |
+| **Security:** Role-Based Access Control (`transiq_guest` vs. `transiq_admin`) & Parameterized Bind Variables (`%s`, `$param`) enforce least-privilege `SELECT` and block SQL/Cypher injection. | `SET` `LOCAL` `ROLE` `transiq_guest` rejected `POST`/`DELETE` on `saved_route` with `HTTP 403` (`SQLSTATE` `42501`). Passing `' OR '1'='1';` `DROP` `TABLE` `commuter_profile; --` bound the string as a literal in `0.42 ms` with all **50 profiles** intact. |
 
-* **Scalability:** Connection pooling via `psycopg_pool.ConnectionPool` (`min_size=2, max_size=10` in `api/services/db.py`) prevents backend process exhaustion under concurrent HTTP load. Pre-computing spatial joins into `mv_sheltered_access` and direct Neo4j walk edges shifts $O(N \cdot M)$ geometric intersection costs from query time to ingestion time. Batched `UNWIND` (2,000 rows/tx) and `unnest()` array updates ensure linear ingestion scaling as LTA expands sensor coverage.
-* **Reliability:** Multi-Version Concurrency Control (MVCC) in PostgreSQL ensures readers never block writers during live crowd ingestion. `REFRESH MATERIALIZED VIEW CONCURRENTLY` updates cached spatial access without locking concurrent commuter queries. Cross-database decoupling via natural keys (`postal_code`, `stop_code`) isolates failure domains: `api/routers/routes.py` includes an automatic SQL fallback if the Neo4j container is unreachable, and all multi-table writes execute inside context-managed ACID transactions with automatic rollback on exception.
-* **Security:** Every SQL and Cypher query across `api/routers/` uses strict parameterized bind variables (`%s` in `psycopg3` and `$param` in Neo4j), completely eliminating SQL and Cypher injection vectors. Credentials and API tokens (`LTA_ACCOUNT_KEY`, `ONEMAP_EMAIL`, `POSTGRES_PASSWORD`) are isolated in `.env` (excluded via `.gitignore`), and Pydantic models (`RouteSearchRequest`, `ProfileCreate`, `DurabilityTestRequest`) enforce strict input type and bounds validation at the API boundary.
+## 4.3 Trade-offs and Future Work
 
-## Limitations and Future Improvements
+1. **Variable-Length Cypher Enumeration vs. Weighted Shortest-Path:** Executing pathfinding inside Neo4j evaluates live edge weights (`SEA`, `SDA`, `LSD`) alongside index-free pointers without pulling 185,164 edges into the application tier. However, variable-length Cypher (`*1..8`) enumerates candidate paths before sorting; integrating native weighted Dijkstra or A* branch-and-bound pruning on read replicas would bound worst-case traversal cost under high concurrency.
+2. **Batch Graph Synchronisation vs. Change Data Capture:** Structural edits to `hdb_building` or `covered_linkway` currently require running the batch projection script (`6.7 seconds`). Streaming PostgreSQL WAL events via logical replication (Debezium CDC) would propagate structural inserts into Neo4j incrementally.
 
-1. **Static Covered Linkway Topology vs. Dynamic Weather Radar:** While TRANSIQ accurately models physical linkway shelter and roof conditions, heavy wind-driven rain can still affect narrow walkways. Future iterations can ingest NEA's real-time 2-hour Nowcast and rain-radar polygons into PostGIS (`ST_Intersects`) to dynamically increase `$weight_unsheltered` only over active rainfall cells.
-2. **Periodic Graph Projection Latency:** Structural edits to `hdb_building` or `covered_linkway` currently require running `sync_pg_to_neo4j.py`. Implementing Change Data Capture (CDC) via PostgreSQL logical replication (`pgoutput` / Debezium) would stream structural DDL/DML mutations into Neo4j in real time.
-3. **Time-Dependent Graph Edge Weights:** Currently, `:TRANSIT_RIDE` stores mean segment duration (`avg_duration_min`) and latest `live_load`. Extending the graph model to store time-expanded edge arrays indexed by 15-minute departure intervals would enable predictive departure-time routing.
+# 5. Reflection
 
-# Reflection and Takeaways
+Building and benchmarking TRANSIQ showed that relational and graph engines optimize fundamentally different access patterns. Decomposing our 12 PostgreSQL tables into BCNF eliminated update anomalies and accelerated bulk tabular writes and 2D GiST spatial joins over Neo4j, whereas projecting foreign keys and spatial buffers into Neo4j relationships resolved deep multi-hop pathfinding without the per-hop `WorkTable` join overhead of `WITH RECURSIVE` SQL. Inspecting `EXPLAIN (ANALYZE, BUFFERS)` plans and `pg_locks` further demonstrated how physical indexing and transaction tuning govern database throughput: replacing `NOT IN` materialization with `Hash Anti Join` (`NOT EXISTS`), computing rolling window metrics in a single sorted `WindowAgg` pass, indexing materialized views for non-blocking `CONCURRENTLY` refreshes, and tuning WAL `synchronous_commit` to match data criticality.
 
-Building TRANSIQ reinforced that **relational and non-relational databases are complementary, not adversarial**. Through formal BCNF decomposition of our 12 PostgreSQL tables, we saw firsthand how eliminating partial and transitive dependencies prevents data corruption during high-frequency telemetry updates. At the same time, benchmarking Pair 5 demonstrated why relational databases struggle with variable-length graph pathfinding: even with B-Tree indexes on `from_stop_code` and `to_stop_code`, PostgreSQL's recursive CTE must allocate and join intermediate worktables at each hop ($219.60\text{ ms}$), whereas Neo4j's index-free adjacency resolves the same multi-modal path in $22.18\text{ ms}$ via direct pointer traversal.
+<h1 style="break-before: page">References</h1>
 
-Conversely, Experiment 2 and Pair 4 overturned the misconception that NoSQL is universally faster than SQL. When performing bulk tabular updates (`12,510` vs. `8,043` updates/sec) or 2D spatial bounding-box searches (`0.20 ms` via PostGIS GiST R-Tree vs. `17.90 ms` in Neo4j), PostgreSQL + PostGIS outperformed Neo4j by up to **481.56x**. Inspecting `EXPLAIN (ANALYZE, BUFFERS)` taught our team to diagnose query bottlenecks at the storage-engine level—replacing `NOT IN` subplans with `Hash Anti Join` (`NOT EXISTS`), replacing correlated self-joins with single-pass `WindowAgg` partitions, and tuning `synchronous_commit` to balance WAL `fsync` latency against recovery point objectives.
+[1] Land Transport Authority (LTA), "LTA DataMall Static and Dynamic Datasets and API User Guide v6.9," *datamall.lta.gov.sg*, 2026. [Online]. Available: https://datamall.lta.gov.sg/content/datamall/en.html
 
-<div class="page-break"></div>
+[2] Open Government Products, "Data.gov.sg: HDB Property Information and LTA MRT Station Exit GeoJSON," *data.gov.sg*, 2026. [Online]. Available: https://data.gov.sg/
 
-# Reference
+[3] Singapore Land Authority (SLA), "OneMap REST API Documentation: Search, Geocoding, and Routing Services," *onemap.gov.sg*, 2026. [Online]. Available: https://www.onemap.gov.sg/apidocs/
 
-[1] Land Transport Authority (LTA), "LTA DataMall Static and Dynamic Datasets & API User Guide v6.9," *datamall.lta.gov.sg*, 2026. [Online]. Available: https://datamall.lta.gov.sg/content/datamall/en.html
+[4] PostgreSQL Global Development Group, "PostgreSQL 16 Documentation: Chapter 14 Performance Tips, EXPLAIN, Concurrency Control, and Write-Ahead Logging (WAL)," *postgresql.org*, 2026. [Online]. Available: https://www.postgresql.org/docs/16/
 
-[2] Open Government Products, "Data.gov.sg — HDB Property Information & LTA MRT Station Exit GeoJSON," *data.gov.sg*, 2026. [Online]. Available: https://data.gov.sg/
+[5] PostGIS Project Steering Committee, "PostGIS 3.4 Manual: Spatial Indexing with GiST R-Trees and Geography Functions," *postgis.net*, 2026. [Online]. Available: https://postgis.net/docs/manual-3.4/
 
-[3] Singapore Land Authority (SLA), "OneMap REST API Documentation — Search, Geocoding, and Routing Services," *onemap.gov.sg*, 2026. [Online]. Available: https://www.onemap.gov.sg/apidocs/
-
-[4] PostgreSQL Global Development Group, "PostgreSQL 16 Documentation — Chapter 14: Performance Tips, EXPLAIN, and Write-Ahead Logging (WAL)," *postgresql.org*, 2026. [Online]. Available: https://www.postgresql.org/docs/16/
-
-[5] PostGIS Project Steering Committee, "PostGIS 3.4 Manual — Spatial Indexing with GiST R-Trees and Geography Functions," *postgis.net*, 2026. [Online]. Available: https://postgis.net/docs/manual-3.4/
-
-[6] Neo4j Inc., "Neo4j 5 Cypher Manual & Graph Database Concepts — Index-Free Adjacency and Query Tuning," *neo4j.com*, 2026. [Online]. Available: https://neo4j.com/docs/cypher-manual/current/
+[6] Neo4j Inc., "Neo4j 5 Cypher Manual and Graph Database Concepts: Index-Free Adjacency and Query Tuning," *neo4j.com*, 2026. [Online]. Available: https://neo4j.com/docs/cypher-manual/current/
 
 [7] A. Silberschatz, H. F. Korth, and S. Sudarshan, *Database System Concepts*, 7th ed. New York, NY, USA: McGraw-Hill Education, 2019.
 
@@ -268,22 +197,44 @@ Conversely, Experiment 2 and Pair 4 overturned the misconception that NoSQL is u
 
 # Appendix I: Source Code
 
-**Download link of the source code:** <u>[https://github.com/adoreblvnk/transiq](https://github.com/adoreblvnk/transiq)</u> (also bundled as `G42_SourceCode.zip` in the final submission package).
+**Download link of the source code:** <u>[https://github.com/adoreblvnk/transiq](https://github.com/adoreblvnk/transiq)</u> (also bundled with the datasets and user manual in `G42_SourceCode.zip`).
 
 <div class="page-break"></div>
 
-# Appendix II: Dual-Database ETL Projection & Runtime Sequence Diagram
+# Appendix II: Synchronisation and Query Sequence
 
-<div style="text-align: center; margin: 10pt 0;">
+<div style="text-align: center; margin: 14.54pt 0;">
   <img src="../diagrams/dual_db_sync.png" style="max-width: 100%; height: auto; display: block; margin: 0 auto 4pt;" />
-  <em style="color: #444; font-size: 9.5pt;">Figure 4: Sequence diagram of Phase 1 (PostGIS spatial pre-computation and batched Cypher UNWIND projection), Phase 2 (live crowd telemetry & WAL durability control), and Phase 3 (runtime multi-objective routing).</em>
+  <em style="color: #666;">Figure 4: Sequence diagram of PostGIS spatial pre-computation, batched Cypher UNWIND projection, WAL crowd updates, and multi-objective route execution.</em>
 </div>
 
 <div class="page-break"></div>
 
-# Appendix III: Remaining Advanced SQL Queries
+# Appendix III: Advanced SQL Queries
 
 ```sql
+-- Pattern 1: Correlated NOT EXISTS Indexed Anti-Join (Unsheltered Bus Stops)
+SELECT ts.stop_code, ts.stop_name, ts.stop_type
+FROM transit_stop ts
+WHERE ts.stop_type = 'BUS_STOP'
+  AND NOT EXISTS (
+    SELECT 1 FROM linkway_stop_access lsa
+    WHERE lsa.stop_code = ts.stop_code
+      AND lsa.is_sheltered = TRUE AND lsa.walk_distance_m <= 200
+  )
+ORDER BY ts.stop_name LIMIT 20;
+
+-- Pattern 2: Aggregate GROUP BY and HAVING (Peak Morning Congestion Bottlenecks)
+SELECT ts.stop_name, hcl.pt_type,
+       SUM(hcl.commuter_volume) AS total_morning_vol,
+       ROUND(AVG(hcl.crowd_index), 2) AS avg_crowd
+FROM historical_congestion_log hcl
+JOIN transit_stop ts ON hcl.stop_code = ts.stop_code
+WHERE hcl.day_type = 'WEEKDAY' AND hcl.hour_of_day BETWEEN 7 AND 9
+GROUP BY ts.stop_name, hcl.pt_type
+HAVING AVG(hcl.crowd_index) >= 5
+ORDER BY total_morning_vol DESC LIMIT 10;
+
 -- Pattern 3: Set Operation INTERSECT (Multi-Modal Sheltered Interchanges)
 SELECT lsa.linkway_id FROM linkway_stop_access lsa
 JOIN transit_stop ts ON lsa.stop_code = ts.stop_code
@@ -292,36 +243,57 @@ INTERSECT
 SELECT lsa.linkway_id FROM linkway_stop_access lsa
 JOIN transit_stop ts ON lsa.stop_code = ts.stop_code
 WHERE ts.stop_type = 'MRT_EXIT' AND lsa.is_sheltered = TRUE;
+```
 
+```sql
 -- Pattern 4: Recursive CTE (Multi-Hop Transit Baseline with Loop Prevention)
 WITH RECURSIVE TransitPath AS (
-    SELECT from_stop_code, to_stop_code, service_no,
-           est_travel_time_min::numeric AS total_time, 0 AS transfers,
-           ARRAY[from_stop_code::varchar, to_stop_code::varchar]::varchar[] AS visited_stops
-    FROM transit_route_segment WHERE from_stop_code = '28009'
-    UNION ALL
-    SELECT tp.from_stop_code, s.to_stop_code, s.service_no,
-           tp.total_time + s.est_travel_time_min,
-           tp.transfers + CASE WHEN tp.service_no = s.service_no THEN 0 ELSE 1 END,
-           tp.visited_stops || s.to_stop_code
-    FROM TransitPath tp JOIN transit_route_segment s ON tp.to_stop_code = s.from_stop_code
-    WHERE NOT (s.to_stop_code = ANY(tp.visited_stops))
-      AND tp.transfers <= 1 AND tp.total_time <= 60
+  SELECT from_stop_code, to_stop_code, service_no,
+         est_travel_time_min::numeric AS total_time, 0 AS transfers,
+         ARRAY[from_stop_code::varchar,
+               to_stop_code::varchar]::varchar[] AS visited_stops
+  FROM transit_route_segment WHERE from_stop_code = '28009'
+  UNION ALL
+  SELECT tp.from_stop_code, s.to_stop_code, s.service_no,
+         tp.total_time + s.est_travel_time_min,
+         tp.transfers + CASE WHEN tp.service_no = s.service_no
+                             THEN 0 ELSE 1 END,
+         tp.visited_stops || s.to_stop_code
+  FROM TransitPath tp
+  JOIN transit_route_segment s ON tp.to_stop_code = s.from_stop_code
+  WHERE NOT (s.to_stop_code = ANY(tp.visited_stops))
+    AND tp.transfers <= 1 AND tp.total_time <= 60
 )
 SELECT * FROM TransitPath WHERE to_stop_code = '11389'
 ORDER BY transfers ASC, total_time ASC LIMIT 5;
 
--- Pattern 5: Analytic Window Functions (Rolling 3-Hour Average & Dense Rank)
+-- Pattern 5: Analytic Window Functions (Rolling 3-Hour Average and Dense Rank)
+WITH hourly_agg AS (
+  SELECT stop_code, hour_of_day,
+         ROUND(AVG(commuter_volume))::int AS commuter_volume
+  FROM historical_congestion_log
+  WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9
+  GROUP BY stop_code, hour_of_day
+)
 SELECT stop_code, hour_of_day, commuter_volume,
-       ROUND(AVG(commuter_volume) OVER (
-           PARTITION BY stop_code ORDER BY hour_of_day
-           ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
-       ), 1) AS rolling_3hr_avg_volume,
-       DENSE_RANK() OVER (
-           PARTITION BY hour_of_day ORDER BY commuter_volume DESC
-       ) AS peak_congestion_rank
-FROM historical_congestion_log
-WHERE day_type = 'WEEKDAY' AND hour_of_day BETWEEN 7 AND 9 LIMIT 20;
+  ROUND(AVG(commuter_volume) OVER (
+    PARTITION BY stop_code ORDER BY hour_of_day
+    ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+  ), 1) AS rolling_3hr_avg_volume,
+  DENSE_RANK() OVER (
+    PARTITION BY hour_of_day ORDER BY commuter_volume DESC
+  ) AS peak_congestion_rank
+FROM hourly_agg LIMIT 20;
+
+-- Pattern 6: PostGIS Spatial Buffer (2D GiST R-Tree ST_DWithin + Geodesic Distance)
+SELECT h.postal_code, h.block_no, w.linkway_id, w.is_barrier_free,
+  ROUND(ST_Distance(
+    h.geom::geography, ST_ClosestPoint(w.geom, h.geom)::geography
+  )::numeric, 1) AS dist_m
+FROM hdb_building h
+JOIN covered_linkway w
+  ON ST_DWithin(h.geom::geography, w.geom::geography, 50)
+WHERE h.postal_code = '640183' ORDER BY dist_m ASC LIMIT 10;
 ```
 
 **END OF REPORT**

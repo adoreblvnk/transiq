@@ -159,3 +159,22 @@ CREATE TABLE IF NOT EXISTS live_crowd_snapshot (
     recorded_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_live_snapshot_stop ON live_crowd_snapshot (stop_code, recorded_at);
+
+-- 13. Role-Based Access Control (Admin vs. Guest Least-Privilege Separation)
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'transiq_guest') THEN
+        CREATE ROLE transiq_guest NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'transiq_admin') THEN
+        CREATE ROLE transiq_admin NOLOGIN;
+    END IF;
+END
+$$;
+
+GRANT USAGE ON SCHEMA public TO transiq_guest, transiq_admin;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO transiq_guest;
+REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public FROM transiq_guest;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO transiq_admin;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO transiq_admin;
+GRANT transiq_guest, transiq_admin TO transiq;
