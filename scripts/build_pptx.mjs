@@ -216,7 +216,7 @@ pres.addSection({ title: SEC_1 });
   });
 
   addSpeakerFooter(s, 'Annie Goh');
-  s.addNotes('Hello everyone, we are Team G42, presenting TRANSIQ, our relational and non-relational database application for sheltered transit routing in Singapore. I am Annie Goh, covering our application motivation and real-world datasets. Tan Yan Qi will walk through our conceptual ER diagram, BCNF schema refinement, and property graph model. Zayne Nicholas Lee, Ryan Ke, and Joseph Poon will then demonstrate our application live alongside our SQL queries, NoSQL graph traversal, query optimization, and transaction concurrency proofs.');
+  s.addNotes("Hi everyone, we are Team G42 and this is TRANSIQ, our sheltered transit routing system for Singapore. I'm Annie, and I'll cover our problem motivation, why we use two databases, and how we cleaned our datasets.");
 }
 
 // Slide 2: Application Motivation & Dual-DBMS Scope
