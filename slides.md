@@ -12,7 +12,7 @@ foot: Annie Goh
 ---
 
 <!--
-Hi everyone, we are Team G42 and this is TRANSIQ, our sheltered transit routing system for Singapore. I'm Annie, and I'll cover our problem motivation, why we use two databases, and how we cleaned our datasets.
+Hi everyone, we are Team G42 and this is TRANSIQ, our sheltered transit routing system for Singapore. I'm Annie, and I'll start with our problem motivation, why we use two databases, and how we cleaned our real-world datasets.
 -->
 
 ---
@@ -38,7 +38,7 @@ columns:
 ---
 
 <!--
-Standard transit apps only optimize for travel time. Because of that, during heavy rain they will route you across an open car park just to save a few seconds, or put you onto a packed train when an empty bus is running along the same road. To fix that, we balance three factors at once: covered walkway shelter, seat availability, and transfers. Because no single database handles both strict spatial integrity and deep pathfinding well on its own, we use a dual-database design. Our relational database enforces a normalized schema, ACID transactions, and spatial joins over walkway polygons, while our graph database models buildings and stops as nodes so it can traverse multi-hop routes using direct pointers.
+Standard transit apps only optimize for travel time. Because of that, during heavy rain they will route you across an open car park just to save a few seconds, or put you onto a packed train when an empty bus is running along the same road. To fix that, we balance three factors at the same time: covered walkway shelter, vehicle seat availability, and transfers. Because no single database handles both strict spatial integrity and deep pathfinding well on its own, we use a dual-database design. Our relational database enforces a normalized schema, ACID transactions, and spatial joins over walkway polygons, while our graph database models buildings and stops as nodes so it can traverse multi-hop transit routes using direct pointers.
 -->
 
 ---
@@ -65,7 +65,7 @@ foot: Annie Goh
 - Corrected 38 MRT exits with <mark>placeholder (1.35, 103.82)</mark> via OneMap API before <mark>spatial joins</mark>
 
 <!--
-To build this network, we pulled government datasets covering covered linkways, buildings, bus and rail routes, and passenger crowd levels. When we inspected the raw MRT exit file, we found exits with placeholder coordinates right in the middle of the central nature reserve. Leaving those in would break our spatial join and disconnect those stations from nearby walkways, so our pipeline queried the OneMap API by station and exit name to restore their true coordinates before loading.
+To build this network, we pulled government datasets covering covered linkways, geocoded buildings, bus and rail routes, and passenger crowd levels. When we inspected the raw MRT exit file, we found exits with placeholder coordinates that placed them right in the middle of the central nature reserve. If we left those in, our spatial join would fail to link those stations to nearby walkways, so our ingestion pipeline queried the OneMap API by station and exit name to restore their true coordinates before loading the tables.
 -->
 
 ---
@@ -92,7 +92,7 @@ foot: Tan Yan Qi
 </div>
 
 <!--
-I'm Yan Qi. Because we use two databases, we need a clear division of labor between them. PostgreSQL acts as our primary source of truth where raw datasets land and where PostGIS pre-computes spatial walkway joins. Our sync worker then projects that network into Neo4j, and our backend queries both engines through connection pools.
+I'm Yan Qi. Because we use two databases, we need a clear division of labor between them. PostgreSQL acts as our primary source of truth where all raw datasets land and where PostGIS pre-computes spatial walkway joins. Once those spatial links are computed, our sync worker projects the resulting network into Neo4j, and our backend queries both databases through persistent connection pools.
 -->
 
 ---
@@ -104,7 +104,7 @@ foot: Tan Yan Qi
 <img src="./diagrams/er_diagram.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-At the conceptual level, our relational schema covers physical transit infrastructure, user preferences, and crowding logs. Since a covered linkway can shelter multiple transit stops and a user can save multiple routes, we resolve those many-to-many relationships using associative junction tables.
+At the conceptual level, our relational schema covers three areas: physical transit infrastructure, user route preferences, and crowding logs. Since a covered linkway can shelter multiple transit stops and a user can save multiple routes, we model those many-to-many relationships using associative junction tables connected by foreign keys.
 -->
 
 ---
@@ -130,7 +130,7 @@ columns:
 ---
 
 <!--
-To prevent data anomalies when routes change, we refined our tables into Boyce-Codd Normal Form. For example, in our route segment table, each row is identified by service number, direction, and stop sequence. Storing the bus operator inside that table would make it depend only on the service number, repeating the operator across every stop and causing update anomalies, so we split service metadata into its own table.
+To prevent data anomalies when routes or schedules change, we refined our tables into Boyce-Codd Normal Form. For example, in our route segment table, each row is identified by service number, direction, and stop sequence. If we stored the bus operator inside that table, it would depend only on the service number, repeating the same operator across every stop and causing update anomalies. By splitting service metadata into its own table, every functional dependency has a superkey determinant, backed by cascading foreign keys and check constraints.
 -->
 
 ---
@@ -142,7 +142,7 @@ foot: Tan Yan Qi
 <img src="./diagrams/neo4j_graph_model.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-While normalized tables are great for write integrity, joining them repeatedly across many transit stops is slow. So in Neo4j, we map buildings and stops into nodes, and turn transit segments and walkways into edges that store distance, shelter status, and live crowding directly on the relationships.
+While normalized tables are great for write integrity, joining them repeatedly across many transit stops is slow. So in Neo4j, we map buildings and transit stops into nodes, and we turn the transit segments and walkways into edges that store distance, shelter status, and live crowding directly on the relationships.
 -->
 
 ---
@@ -154,7 +154,7 @@ foot: Tan Yan Qi
 <img src="./diagrams/dual_db_sync.png" style="width: 100%; max-height: 410px; object-fit: contain; display: block; margin: 0 auto;" />
 
 <!--
-To keep Neo4j in sync with PostgreSQL, our pipeline computes which buildings and stops intersect covered walkways in PostGIS and streams those edges into Neo4j in batches, while live crowd updates write to both databases.
+To keep Neo4j in sync with PostgreSQL, our pipeline pre-computes which buildings and stops intersect covered walkways in PostGIS and streams those edges into Neo4j in batches, while live crowd updates write to both databases.
 -->
 
 ---
@@ -180,7 +180,7 @@ columns:
 ---
 
 <!--
-[Demo Video 1 (0:00-0:52): I'm Zayne, and I'll demo our relational features in the live app, starting under our admin role. When I save a route, the backend opens a transaction that inserts the route, links my profile, and saves every ordered stop at once. Updating my walking limit runs a parameterized update, and deleting a route triggers ON DELETE CASCADE to clean up child rows automatically. If I switch to the guest role, the backend runs SET LOCAL ROLE, so trying to save a route is blocked directly by PostgreSQL with an insufficient-privilege error. Finally, the congestion tab ranks peak stations using a window view and refreshes our pre-joined spatial materialized view concurrently.] Looking under the hood, running that multi-table route save at the REPEATABLE READ isolation level ensures that if any stop fails a constraint check, the entire transaction rolls back cleanly. And by indexing our materialized view on a unique composite key, PostgreSQL can diff and refresh the pre-joined walkway rows in the background without locking out live readers.
+[Demo Video 1 (0:00-0:52): I'm Zayne, and I'll demo how our relational features work in the live app, starting under our admin role. When I save this route, the backend opens a transaction that inserts the route, links my profile, and inserts every ordered stop across three tables at once. If I update my walking threshold, it runs a parameterized update, and when I delete a route, ON DELETE CASCADE cleans up the child rows automatically. Now, if I switch the session role to transiq_guest, the backend runs SET LOCAL ROLE, so trying to save a route is blocked directly by PostgreSQL with an insufficient-privilege error. Over on the congestion tab, we rank peak stations using a window view, and we refresh our pre-joined spatial materialized view concurrently.] Looking under the hood of what we just saw, running our multi-table route save at the REPEATABLE READ isolation level guarantees that if any stop violates a foreign key or check constraint, the entire transaction rolls back cleanly. Similarly, by indexing our materialized view on a unique composite key of postal code, stop code, and linkway, PostgreSQL can diff and refresh the spatial rows concurrently without locking out readers.
 -->
 
 ---
@@ -217,7 +217,7 @@ foot: Zayne Nicholas Lee
 </div>
 
 <!--
-For our analytical queries, we use GROUP BY and HAVING to isolate morning peak bottlenecks above our crowd threshold, and we use a WITH RECURSIVE query that tracks visited stops in an array to prevent cycles when benchmarking pure-SQL pathfinding.
+Behind our analytics are six SQL query patterns. For example, to isolate morning peak bottlenecks, we group our congestion logs by stop and filter them with a HAVING clause on the average crowd index; to find multi-modal hubs, we use INTERSECT to find linkways serving both bus stops and MRT exits; and to benchmark pure-SQL routing, we use a WITH RECURSIVE query that tracks visited stops in an array to prevent cycles.
 -->
 
 ---
@@ -243,7 +243,7 @@ columns:
 ---
 
 <!--
-[Demo Video 2 (0:00-0:38): I'm Ryan, and I'll demo our graph routing. Under the fastest mode, the path takes open walkways and crowded transfers. Switching to the sheltered mode passes a filter into Cypher that prunes uncovered walking edges so every transfer stays under cover. And switching to the less-crowd or fewer-transfers modes adjusts the edge weights to avoid standing-only segments and extra transfers. Opening the query plan modal shows the parameterized Cypher query executing alongside our recursive SQL baseline.] To make this graph fast to build and query, we put all buildings under a single label and index so any location can route to any other without discriminating between residential and commercial buildings. Instead of modeling linkways as separate nodes—which would double the hops for every walk—we collapsed the spatial join directly into walk edges, and streamed them into Neo4j in batches using UNWIND.
+[Demo Video 2 (0:00-0:38): I'm Ryan, and I'll show how our graph database handles routing. Under the fastest mode, the path takes open walkways and crowded trains. When I switch to the sheltered mode, we pass a strict filter into Cypher that prunes uncovered walking edges so every transfer stays under a roof. And if I switch to the less-crowd or fewer-transfers modes, the query adjusts the edge weights to avoid standing-only segments and extra transfers. Opening the query plan modal shows our parameterized Cypher traversal executing alongside the recursive SQL baseline.] To make this graph fast to build and query, we made three design choices. First, we unified all buildings under a single label and tree index, so any building can route to any other without discriminating between residential and commercial properties. Second, instead of modeling linkways as separate nodes—which would double the hops for every walk—we collapsed the spatial join directly into sheltered and unsheltered walk edges. And third, when loading edges from PostgreSQL, we stream them in batches using Cypher UNWIND rather than inserting row by row.
 -->
 
 ---
@@ -270,7 +270,7 @@ $$\text{Score}(p) = T_{\text{transit}}(p) + w_{\text{walk}} D_{\text{open}}(p) +
 </div>
 
 <!--
-During traversal, because walk edges don't have a vehicle crowd property, their load value is null; so in our filter we check the edge type before checking the load, preventing Cypher's three-valued logic from dropping walk legs. We also run an in-query reduce accumulator that tracks when the service number changes, so staying on the same bus across multiple stops counts as zero transfers.
+During pathfinding, Cypher seeks the start and end buildings using our tree index, then expands local pointers using our cost formula. Because walk edges don't have a vehicle crowd property, their load value is null; so in our filter we check the edge type first before checking the load, preventing Cypher's three-valued logic from dropping walk legs. Finally, we run an in-query reduce accumulator that tracks when the service number changes, so staying on the same bus across multiple stops counts as zero transfers.
 -->
 
 ---
@@ -295,7 +295,7 @@ foot: Joseph Poon
 - **R-Tree Bounding Box:** Prunes <mark>7,171 / 7,183 polygons</mark> (`99.83%`) before exact distance
 
 <!--
-[Demo Video 3 (0:00-0:41): I'm Joseph. In our benchmarks tab, we can inspect the EXPLAIN ANALYZE plans and buffer hits for each query pair. For spatial search, the plan shows how our R-Tree index uses bounding boxes to prune almost every non-intersecting linkway, touching just 7 buffer pages instead of scanning the whole table. For multi-hop routing, the plan compares PostgreSQL's recursive worktable joins against Neo4j's pointer traversal. And at the bottom, we run live crowd update batches to compare Write-Ahead Log throughput with synchronous_commit turned off versus on.] Alongside our spatial and graph speedups, our relational query optimizations also cut buffer reads significantly. Replacing NOT IN with NOT EXISTS lets PostgreSQL run a single-pass Hash Anti Join instead of materializing null checks, and replacing a correlated self-join with a window function computes our rolling congestion average in one sorted B+ Tree scan.
+[Demo Video 3 (0:00-0:41): I'm Joseph. In our benchmarks workspace, we can inspect the EXPLAIN ANALYZE plans and buffer hits for each query pair. For our linkway proximity search, the execution plan shows that a baseline distance scan reads across the whole table, whereas our R-Tree index prunes almost every polygon using bounding boxes and touches just 7 buffer pages. For multi-hop routing, the plan compares PostgreSQL's recursive worktable joins against Neo4j's pointer traversal. And down at the bottom, we trigger live crowd update batches to compare Write-Ahead Log throughput with synchronous_commit turned off versus on.] Looking across all five optimization pairs, the biggest speedups come from reducing buffer page reads. Replacing NOT IN with NOT EXISTS lets PostgreSQL run a single-pass Hash Anti Join instead of materializing null checks, and replacing a correlated self-join with a window function computes our rolling congestion average in one sorted B+ Tree scan. Combined with R-Tree bounding-box pruning on spatial queries and pointer hopping in Neo4j, each query avoids full-table scans.
 -->
 
 ---
@@ -329,5 +329,5 @@ foot: Joseph Poon
 </div>
 
 <!--
-That raises a natural question: if Neo4j is so much faster on deep routes, why not use it for everything? When we benchmarked both engines across other workloads, PostgreSQL beat Neo4j on shallow routes and spatial searches because of its compact heap pages and R-Tree indexes. That proves why a dual-database design is needed: each engine handles what its storage layout was built for, while connection pooling and concurrent view refreshes keep both fast under load. Thank you!
+That raises an important question: if Neo4j is so much faster on deep routes, why not use Neo4j for everything? When we benchmarked both engines head-to-head across other workloads, we found that on shallow routes and spatial searches, PostgreSQL and PostGIS beat Neo4j because of their compact heap pages and R-Tree indexes. That proves why a dual-database design is necessary: each engine handles the workload its storage structure was built for. Pairing both engines with connection pooling, concurrent view refreshes with zero reader lock wait, and asynchronous WAL commits on replaceable crowd polls gives us both high throughput and strict ACID safety. Thank you!
 -->
